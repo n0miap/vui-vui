@@ -40,6 +40,7 @@
               localStorage.setItem('ee_pinout_server_url', pinoutServerUrl);
               const sInput = document.getElementById('pinoutServerUrlInput');
               if (sInput) sInput.value = pinoutServerUrl;
+              if (typeof onBedlightTunnelUpdated === 'function') onBedlightTunnelUpdated();
             }
           }
         }
@@ -184,6 +185,9 @@
 
       if (typeof updateAiSettingsUI === 'function') {
         updateAiSettingsUI();
+      }
+      if (typeof loadBedlightHostSetting === 'function') {
+        loadBedlightHostSetting();
       }
 
       switchSettingsTab(tab);

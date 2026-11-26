@@ -61,7 +61,7 @@
         </div>
 
         <!-- Desktop Action Buttons (sm+) -->
-        <div class="hidden sm:flex items-center gap-1.5 sm:gap-2">
+        <div id="inventoryDesktopActions" class="hidden sm:flex items-center gap-1.5 sm:gap-2">
           <button onclick="openBatchEnrichModal()" class="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-medium transition" title="Tự động tìm Mô tả & Pinout cho toàn bộ linh kiện còn thiếu trong kho">
             <i data-lucide="sparkles" class="w-4 h-4 text-amber-400"></i>
             <span class="hidden md:inline">Auto Quét Kho</span>
@@ -101,13 +101,27 @@
           <button onclick="openSettingsModal()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 active:scale-95 transition" title="Cloud Sync">
             <i data-lucide="cloud-cog" class="w-4 h-4"></i>
           </button>
-          <button onclick="openPartModal()" class="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-3 py-1.5 rounded-lg text-xs shadow-md shadow-emerald-900/30 active:scale-95 transition">
+          <button id="inventoryMobileQuick" onclick="openPartModal()" class="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-3 py-1.5 rounded-lg text-xs shadow-md shadow-emerald-900/30 active:scale-95 transition">
             <i data-lucide="plus" class="w-3.5 h-3.5"></i>
             <span>Thêm LK</span>
           </button>
         </div>
       </div>
 
+      <!-- APP SWITCHER HỢP NHẤT (KHO LINH KIỆN EE ↔ SMART BEDLIGHT & FFT) -->
+      <div class="flex items-center gap-2 overflow-x-auto no-scrollbar">
+        <button id="appSwitchBtn_inventory" onclick="switchWorkspaceApp('inventory')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-emerald-600 text-white border-emerald-400">
+          <i data-lucide="boxes" class="w-3.5 h-3.5"></i>
+          <span>Kho Linh Kiện</span>
+        </button>
+        <button id="appSwitchBtn_bedlight" onclick="switchWorkspaceApp('bedlight')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white">
+          <i data-lucide="lamp-desk" class="w-3.5 h-3.5 text-cyan-400"></i>
+          <span>Bedlight &amp; FFT</span>
+          <span id="blHeaderBadge" class="inline-flex items-center text-[10px] px-1 py-0.5 rounded-full bg-slate-800 text-slate-400"><span class="w-1.5 h-1.5 rounded-full bg-slate-500 inline-block"></span></span>
+        </button>
+      </div>
+
+      <div id="inventoryHeaderSection" class="flex flex-col gap-3">
       <!-- Mobile Feature Buttons Strip (Thanh công cụ cuộn ngang trên mobile) -->
       <div class="flex sm:hidden items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 -mx-1 px-1">
         <button onclick="openKnowledgeModal()" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-xs font-medium whitespace-nowrap shrink-0 active:scale-95 transition">
@@ -160,9 +174,11 @@
 
       <!-- SUB-CATALOG CHO LOGIC IC (Hiện khi chọn tab Logic IC) -->
       <div id="logicSubCategoryBar" class="hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 pb-0.5 border-t border-slate-800/80"></div>
+      </div>
     </div>
   </header>
 
+  <div id="inventoryMainSection">
   <!-- THỐNG KÊ NHANH -->
   <div class="max-w-6xl mx-auto px-4 mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
     <div class="bg-slate-800/50 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
@@ -211,6 +227,10 @@
     </div>
     <div id="partsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5"></div>
   </main>
+  </div>
+
+  <!-- ================= VIEW SMART BEDLIGHT & FFT PRO (TÍCH HỢP CHUNG) ================= -->
+  <section id="bedlightAppView" class="hidden max-w-6xl mx-auto px-4 mt-4 pb-8"></section>
 
   <!-- ================= MODAL 1: QUẢN LÝ & VẼ SƠ ĐỒ HỘP NHỰA TỰ DO ================= -->
   <div id="boxesModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-4">
@@ -664,6 +684,22 @@
               <button onclick="testPinoutServerConnection()" class="bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg text-xs transition">Kiểm tra kết nối</button>
             </div>
             <p id="pinoutServerStatus" class="text-[11px] text-center text-slate-400 font-medium"></p>
+          </div>
+
+          <!-- Ô cấu hình địa chỉ ESP32 Bedlight cho Gateway -->
+          <div class="bg-slate-800/70 border border-cyan-500/30 rounded-xl p-3 flex flex-col gap-2">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-semibold text-cyan-400 flex items-center gap-1.5">
+                <i data-lucide="lamp-desk" class="w-4 h-4"></i> Địa Chỉ ESP32 Bedlight (LAN qua Gateway):
+              </label>
+              <span class="text-[10px] text-cyan-300 bg-cyan-500/20 px-1.5 py-0.5 rounded font-mono">Bedlight &amp; FFT</span>
+            </div>
+            <input id="bedlightHostInput" type="text" placeholder="esp32-s3-bedlight.local hoặc 192.168.100.205" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none font-mono">
+            <div class="flex gap-2">
+              <button onclick="saveBedlightHostSetting()" class="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-medium py-1.5 rounded-lg text-xs transition">Lưu IP Bedlight</button>
+              <button onclick="testBedlightGatewayConnection()" class="bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg text-xs transition">Kiểm tra Bedlight</button>
+            </div>
+            <p id="bedlightConnStatus" class="text-[11px] text-center text-slate-400 font-medium"></p>
           </div>
 
           <!-- Mẹo cố định link nếu muốn -->
@@ -1810,7 +1846,7 @@
     <!-- ================= CÁC THƯ VIỆN & MODULE CODE (GIỐNG #INCLUDE TRONG ARDUINO/ESP32) ================= -->
   <script src="js/ai_cache.js?v=2.1.12"></script>
   <script src="js/data.js?v=2.1.12"></script>
-  <script src="js/cloud.js?v=2.1.12"></script>
+  <script src="js/cloud.js?v=2.2.0"></script>
   <script src="js/ai.js?v=2.1.12"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>
@@ -1819,6 +1855,7 @@
   <script src="js/projects.js?v=2.1.12"></script>
   <script src="js/batch_scan.js?v=2.1.12"></script>
   <script src="js/achievement74.js?v=2.1.12"></script>
-  <script src="js/app.js?v=2.1.12"></script>
+  <script src="js/bedlight.js?v=2.2.0"></script>
+  <script src="js/app.js?v=2.2.0"></script>
 </body>
 </html>

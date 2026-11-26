@@ -20,4 +20,5 @@ check.ps1
 *.tmp
 *.log
 cloudflared.exe
+tunnel_config.json
 

@@ -21,12 +21,15 @@ import logging
 import socket
 import atexit
 import time
+import queue
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw
+import requests
+from requests.adapters import HTTPAdapter
 
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
 
-from flask import Flask, request, jsonify, send_file, send_from_directory
+from flask import Flask, request, jsonify, send_file, send_from_directory, Response, stream_with_context
 from flask_cors import CORS
 import pystray
 from pystray import MenuItem as item, Menu
@@ -44,6 +47,22 @@ FIREBASE_URL = "https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedataba
 CURRENT_TUNNEL_URL = ''
 tunnel_process = None
 tray_icon_ref = None
+
+DEFAULT_BEDLIGHT_HOST = 'esp32-s3-bedlight.local'
+DEFAULT_BEDLIGHT_FALLBACK_IP = '192.168.100.205'
+
+bedlight_session = requests.Session()
+_bl_adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+bedlight_session.mount('http://', _bl_adapter)
+bedlight_session.mount('https://', _bl_adapter)
+
+_bl_host_cache = {'raw': None, 'url': None, 'ts': 0.0}
+_bl_host_lock = threading.Lock()
+_bl_sse_clients = set()
+_bl_sse_lock = threading.Lock()
+_bl_wake_event = threading.Event()
+_bl_last_status_text = ''
+_bl_worker_started = False
 
 def get_local_ip():
     try:
@@ -379,6 +398,99 @@ def lookup_wiki_7400(name):
 load_wiki_7400_cache()
 
 # ================= 2. FLASK API ENDPOINTS =================
+def _invalidate_bedlight_host_cache():
+    with _bl_host_lock:
+        _bl_host_cache['raw'] = None
+        _bl_host_cache['url'] = None
+        _bl_host_cache['ts'] = 0.0
+
+def get_bedlight_raw_host():
+    cfg = load_tunnel_config()
+    raw = str(cfg.get('bedlightHost', '') or '').strip()
+    return raw if raw else DEFAULT_BEDLIGHT_HOST
+
+def get_bedlight_base_url():
+    raw = get_bedlight_raw_host()
+    now = time.monotonic()
+    with _bl_host_lock:
+        if _bl_host_cache['raw'] == raw and _bl_host_cache['url'] and (now - _bl_host_cache['ts'] < 30.0):
+            return _bl_host_cache['url']
+
+    normalized = raw.rstrip('/')
+    if not normalized.startswith('http://') and not normalized.startswith('https://'):
+        normalized = 'http://' + normalized
+
+    parsed = urllib.parse.urlparse(normalized)
+    host = parsed.hostname or DEFAULT_BEDLIGHT_HOST
+    port = parsed.port
+    scheme = parsed.scheme or 'http'
+
+    resolved_host = host
+    if host.endswith('.local'):
+        try:
+            resolved_host = socket.gethostbyname(host)
+        except Exception:
+            if host.lower() == DEFAULT_BEDLIGHT_HOST:
+                resolved_host = DEFAULT_BEDLIGHT_FALLBACK_IP
+
+    netloc = f"{resolved_host}:{port}" if port else resolved_host
+    resolved_url = f"{scheme}://{netloc}"
+    with _bl_host_lock:
+        _bl_host_cache['raw'] = raw
+        _bl_host_cache['url'] = resolved_url
+        _bl_host_cache['ts'] = now
+    return resolved_url
+
+def _broadcast_bedlight_status(text):
+    if not text:
+        return
+    with _bl_sse_lock:
+        clients = list(_bl_sse_clients)
+    for q in clients:
+        try:
+            if q.full():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+            q.put_nowait(text)
+        except Exception:
+            pass
+
+def _bedlight_sse_worker():
+    global _bl_last_status_text
+    while True:
+        with _bl_sse_lock:
+            has_clients = len(_bl_sse_clients) > 0
+        if not has_clients:
+            _bl_wake_event.wait(timeout=2.0)
+            _bl_wake_event.clear()
+            continue
+
+        try:
+            base = get_bedlight_base_url()
+            r = bedlight_session.get(f"{base}/api/status", timeout=2.5)
+            if r.status_code == 200 and r.text:
+                if r.text != _bl_last_status_text or _bl_wake_event.is_set():
+                    _bl_last_status_text = r.text
+                    _broadcast_bedlight_status(r.text)
+        except Exception:
+            _invalidate_bedlight_host_cache()
+
+        _bl_wake_event.wait(timeout=0.75)
+        _bl_wake_event.clear()
+
+def _ensure_bedlight_sse_worker():
+    global _bl_worker_started
+    with _bl_sse_lock:
+        if not _bl_worker_started:
+            t = threading.Thread(target=_bedlight_sse_worker, daemon=True)
+            t.start()
+            _bl_worker_started = True
+
+def _notify_bedlight_change():
+    _bl_wake_event.set()
+
 @app.route('/health')
 def health():
     return jsonify({
@@ -386,8 +498,160 @@ def health():
         'message': 'EE Lab Pinout Server is running',
         'port': 5000,
         'tunnelUrl': CURRENT_TUNNEL_URL,
-        'localIp': get_local_ip()
+        'localIp': get_local_ip(),
+        'bedlightHost': get_bedlight_raw_host(),
+        'bedlightUrl': get_bedlight_base_url()
     })
+
+@app.route('/api/bedlight/config', methods=['GET', 'POST'])
+def handle_bedlight_config():
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        cfg = load_tunnel_config()
+        host_val = str(data.get('bedlightHost', '') or '').strip()
+        if host_val:
+            cfg['bedlightHost'] = host_val
+        else:
+            cfg.pop('bedlightHost', None)
+        try:
+            with open(TUNNEL_CONFIG_FILE, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, indent=2)
+            _invalidate_bedlight_host_cache()
+            return jsonify({
+                'ok': True,
+                'bedlightHost': get_bedlight_raw_host(),
+                'bedlightUrl': get_bedlight_base_url()
+            })
+        except Exception as e:
+            return jsonify({'ok': False, 'error': str(e)}), 500
+    return jsonify({
+        'ok': True,
+        'bedlightHost': get_bedlight_raw_host(),
+        'bedlightUrl': get_bedlight_base_url()
+    })
+
+@app.route('/api/bedlight/stream')
+def stream_bedlight_status():
+    _ensure_bedlight_sse_worker()
+    q = queue.Queue(maxsize=4)
+    with _bl_sse_lock:
+        _bl_sse_clients.add(q)
+
+    def gen():
+        global _bl_last_status_text
+        try:
+            initial = _bl_last_status_text
+            try:
+                base = get_bedlight_base_url()
+                r = bedlight_session.get(f"{base}/api/status", timeout=2.5)
+                if r.status_code == 200 and r.text:
+                    initial = r.text
+                    _bl_last_status_text = initial
+            except Exception:
+                pass
+
+            if initial:
+                yield f"data: {initial}\n\n"
+            else:
+                yield "event: ping\ndata: {}\n\n"
+
+            while True:
+                try:
+                    msg = q.get(timeout=15.0)
+                    yield f"data: {msg}\n\n"
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+        finally:
+            with _bl_sse_lock:
+                _bl_sse_clients.discard(q)
+
+    return Response(
+        stream_with_context(gen()),
+        mimetype='text/event-stream',
+        headers={
+            'Cache-Control': 'no-cache',
+            'X-Accel-Buffering': 'no',
+            'Connection': 'keep-alive'
+        }
+    )
+
+@app.route('/api/bedlight/<path:subpath>', methods=['GET', 'POST'])
+def proxy_bedlight_api(subpath):
+    base = get_bedlight_base_url()
+    target_url = f"{base}/api/{subpath}"
+    qs = request.query_string.decode('utf-8', errors='ignore')
+    if qs:
+        target_url = f"{target_url}?{qs}"
+
+    try:
+        if request.method == 'POST':
+            if subpath == 'gifs/upload' and request.files:
+                file_obj = request.files.get('file') or next(iter(request.files.values()), None)
+                if not file_obj:
+                    return jsonify({'ok': False, 'error': 'Thieu file upload'}), 400
+                file_obj.stream.seek(0)
+                files = {'file': (file_obj.filename, file_obj.stream, file_obj.mimetype or 'image/gif')}
+                resp = bedlight_session.post(target_url, files=files, timeout=60)
+            elif subpath == 'ir/import' or request.is_json:
+                raw_body = request.get_data()
+                ctype = request.headers.get('Content-Type', 'application/json')
+                resp = bedlight_session.post(
+                    target_url,
+                    data=raw_body,
+                    headers={'Content-Type': ctype},
+                    timeout=10
+                )
+            else:
+                form_data = request.form.to_dict(flat=True)
+                resp = bedlight_session.post(target_url, data=form_data, timeout=6)
+
+            _notify_bedlight_change()
+            if subpath in ('control', 'scene', 'sleeptimer', 'screen', 'settings', 'slots', 'ir/action', 'gifs/play'):
+                threading.Timer(0.06, _notify_bedlight_change).start()
+
+            return Response(
+                resp.content,
+                status=resp.status_code,
+                content_type=resp.headers.get('Content-Type', 'application/json')
+            )
+
+        is_stream = subpath in ('gifs/raw', 'logs')
+        resp = bedlight_session.get(target_url, timeout=12 if is_stream else 8, stream=is_stream)
+        fwd_headers = {}
+        for h in ('Content-Disposition', 'Cache-Control'):
+            if h in resp.headers:
+                fwd_headers[h] = resp.headers[h]
+
+        if is_stream:
+            def generate():
+                try:
+                    for chunk in resp.iter_content(chunk_size=4096):
+                        if chunk:
+                            yield chunk
+                finally:
+                    resp.close()
+
+            return Response(
+                stream_with_context(generate()),
+                status=resp.status_code,
+                content_type=resp.headers.get('Content-Type', 'application/octet-stream'),
+                headers=fwd_headers
+            )
+
+        return Response(
+            resp.content,
+            status=resp.status_code,
+            content_type=resp.headers.get('Content-Type', 'application/json'),
+            headers=fwd_headers
+        )
+    except requests.RequestException as e:
+        _invalidate_bedlight_host_cache()
+        return jsonify({
+            'ok': False,
+            'error': 'Không kết nối được ESP32 Bedlight qua mạng LAN',
+            'detail': str(e),
+            'target': target_url
+        }), 502
 
 @app.route('/api/tunnel')
 def get_tunnel():
@@ -857,7 +1121,7 @@ def get_shops():
     return jsonify(results)
 
 def start_flask():
-    app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+    app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False, threaded=True)
 
 # ================= 3. SYSTEM TRAY (ICON GOC TASKBAR) =================
 def create_chip_icon():
