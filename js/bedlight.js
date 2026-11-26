@@ -41,7 +41,54 @@ function getBedlightApiBase() {
 }
 
 function getBedlightFallbackHost() {
-  return (localStorage.getItem('ee_bedlight_host') || 'esp32-s3-bedlight.local').trim();
+  return (localStorage.getItem('ee_bedlight_last_ip') || localStorage.getItem('ee_bedlight_host') || '192.168.100.205').trim();
+}
+
+function blIsHostedRemote() {
+  return (
+    window.location.protocol === 'https:' &&
+    !window.location.hostname.endsWith('.trycloudflare.com') &&
+    !window.location.hostname.endsWith('.ngrok-free.app') &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+  );
+}
+
+async function blFetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, Object.assign({}, options, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+async function blRefreshTunnelFast() {
+  const baseCloud = (typeof cloudUrl !== 'undefined' && cloudUrl)
+    ? cloudUrl
+    : (typeof DEFAULT_CLOUD_URL !== 'undefined'
+        ? DEFAULT_CLOUD_URL
+        : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2.json');
+  const tunnelEndpoint = baseCloud.replace(/\/ee_lab_v2\.json$/i, '/ee_lab_v2/tunnelUrl.json').replace(/([^:])\/\/+/g, '$1/');
+  const finalEndpoint = tunnelEndpoint.endsWith('tunnelUrl.json')
+    ? tunnelEndpoint
+    : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2/tunnelUrl.json';
+
+  try {
+    const res = await blFetchWithTimeout(finalEndpoint, { cache: 'no-store' }, 5000);
+    if (!res.ok) return null;
+    const raw = await res.json();
+    if (typeof raw === 'string' && raw.trim().startsWith('https://')) {
+      const freshUrl = raw.trim().replace(/\/$/, '');
+      if (typeof pinoutServerUrl !== 'undefined') pinoutServerUrl = freshUrl;
+      localStorage.setItem('ee_pinout_server_url', freshUrl);
+      const sInput = blEl('pinoutServerUrlInput');
+      if (sInput) sInput.value = freshUrl;
+      return freshUrl;
+    }
+  } catch (e) {}
+  return null;
 }
 
 function blEl(id) {
@@ -411,11 +458,10 @@ async function ensureBedlightGatewayAndConnect() {
 
   const curBase = getBedlightApiBase();
   if (
-    window.location.protocol === 'https:' &&
-    curBase.startsWith('http://localhost') &&
-    typeof refreshTunnelUrlFromFirebase === 'function'
+    blIsHostedRemote() &&
+    (!curBase || curBase.startsWith('http://') || curBase.includes('trycloudflare.com'))
   ) {
-    await refreshTunnelUrlFromFirebase();
+    await blRefreshTunnelFast();
   }
 
   await blRefreshStatus(true);
@@ -432,6 +478,9 @@ async function ensureBedlightGatewayAndConnect() {
 function startBedlightRealtime() {
   stopBedlightRealtime();
   const base = getBedlightApiBase();
+  if (window.location.protocol === 'https:' && base.startsWith('http://')) {
+    return;
+  }
   const badge = blEl('blConnBadge');
   try {
     blSse = new EventSource(base + '/api/bedlight/stream');
@@ -450,10 +499,17 @@ function startBedlightRealtime() {
         if (banner) banner.classList.add('hidden');
       } catch (e) {}
     };
-    blSse.onerror = () => {
+    blSse.onerror = async () => {
       if (badge) {
         badge.textContent = 'Polling (3s)';
         badge.className = 'text-[11px] px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 font-medium';
+      }
+      if (blIsHostedRemote()) {
+        const fresh = await blRefreshTunnelFast();
+        if (fresh && fresh !== base && blCurrentApp === 'bedlight') {
+          startBedlightRealtime();
+          return;
+        }
       }
       if (!blPollTimer) {
         blPollTimer = setInterval(() => {
@@ -480,6 +536,7 @@ function stopBedlightRealtime() {
 }
 
 async function blManualReconnect() {
+  await blRefreshTunnelFast();
   if (typeof refreshTunnelUrlFromFirebase === 'function') {
     await refreshTunnelUrlFromFirebase();
   }
@@ -506,15 +563,30 @@ function blShowTab(idx) {
 
 async function blFetch(path, options = {}, allowRetry = true) {
   let base = getBedlightApiBase();
+  if (window.location.protocol === 'https:' && base.startsWith('http://')) {
+    const fresh = await blRefreshTunnelFast();
+    if (fresh) base = fresh;
+  }
+
+  const expectsJson = path === 'status' || path === 'weather' || path === 'gifs' || path === 'ir/list';
   try {
-    const res = await fetch(base + '/api/bedlight/' + path, options);
-    if (!res.ok && res.status === 502) throw new Error('ESP32 Bedlight offline (502)');
+    const res = await blFetchWithTimeout(base + '/api/bedlight/' + path, options, 8000);
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || (expectsJson && ctype.includes('text/html'))) {
+      throw new Error(`HTTP ${res.status} từ Gateway`);
+    }
     return res;
   } catch (err) {
-    if (allowRetry && typeof refreshTunnelUrlFromFirebase === 'function') {
-      const updated = await refreshTunnelUrlFromFirebase();
-      if (updated && updated.replace(/\/$/, '') !== base) {
-        return fetch(updated.replace(/\/$/, '') + '/api/bedlight/' + path, options);
+    if (allowRetry) {
+      const updated = await blRefreshTunnelFast();
+      const altBase = updated || base;
+      if (altBase && altBase !== base) {
+        const res2 = await blFetchWithTimeout(altBase + '/api/bedlight/' + path, options, 8000);
+        const ctype2 = (res2.headers.get('content-type') || '').toLowerCase();
+        if (!res2.ok || (expectsJson && ctype2.includes('text/html'))) {
+          throw new Error(`HTTP ${res2.status} từ Gateway mới`);
+        }
+        return res2;
       }
     }
     throw err;
@@ -565,6 +637,11 @@ function blUpdateHeaderChip(d, online) {
 
 function blApplyStatus(d) {
   if (!d || typeof d.lamp === 'undefined') return;
+  if (d.ip) {
+    localStorage.setItem('ee_bedlight_last_ip', d.ip);
+    const lanLink = blEl('blLanFallbackLink');
+    if (lanLink) lanLink.href = 'http://' + d.ip;
+  }
   blUpdateHeaderChip(d, true);
 
   if (!blDomBuilt) return;
@@ -666,7 +743,7 @@ async function blRefreshStatus(showOfflineBanner = false) {
       const banner = blEl('blOfflineBanner');
       const reason = blEl('blOfflineReason');
       if (banner) banner.classList.remove('hidden');
-      if (reason) reason.textContent = e.message || 'Không kết nối được Gateway Laptop / ESP32.';
+      if (reason) reason.textContent = `${e.message || 'Không kết nối được Gateway'} (Gateway: ${getBedlightApiBase()})`;
     }
     return false;
   }
@@ -1053,7 +1130,10 @@ function onBedlightTunnelUpdated() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  setTimeout(() => {
+  setTimeout(async () => {
+    if (blIsHostedRemote()) {
+      await blRefreshTunnelFast();
+    }
     if (blCurrentApp === 'bedlight') {
       switchWorkspaceApp('bedlight');
     } else {
