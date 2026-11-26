@@ -22,6 +22,8 @@ import socket
 import atexit
 import time
 import queue
+import glob
+import tempfile
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw
 import requests
@@ -50,6 +52,8 @@ tray_icon_ref = None
 
 DEFAULT_BEDLIGHT_HOST = 'esp32-s3-bedlight.local'
 DEFAULT_BEDLIGHT_FALLBACK_IP = '192.168.100.205'
+DEFAULT_FFT_IP = '192.168.100.145'
+_tunnel_restart_event = threading.Event()
 
 bedlight_session = requests.Session()
 _bl_adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
@@ -124,36 +128,51 @@ def load_tunnel_config():
             pass
     return {}
 
+def restart_tunnel_worker():
+    _tunnel_restart_event.set()
+    cleanup_tunnel()
+    kill_existing_cloudflared()
+
 def run_tunnel_worker():
     global CURRENT_TUNNEL_URL, tunnel_process
-    
-    cfg = load_tunnel_config()
-    fixed_url = cfg.get('fixedUrl', '').strip()
-    cf_token = cfg.get('cloudflareToken', '').strip()
-
-    if fixed_url and not cf_token:
-        CURRENT_TUNNEL_URL = fixed_url
-        print(f"[+] Su dung Fixed URL da cau hinh: {fixed_url}")
-        sync_tunnel_to_firebase(fixed_url)
-        update_tray_menu()
-        return
-
-    if not os.path.exists(CLOUDFLARED_BIN):
-        print(f"[!] Khong tim thay cloudflared.exe tai: {CLOUDFLARED_BIN}")
-        return
-
-    kill_existing_cloudflared()
     url_regex = re.compile(r'https://[a-zA-Z0-9\-]+\.trycloudflare\.com')
-
     creationflags = 0
     if sys.platform == 'win32':
         creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
 
-    cmd = [CLOUDFLARED_BIN, 'tunnel', 'run', '--token', cf_token] if cf_token else [CLOUDFLARED_BIN, 'tunnel', '--url', 'http://127.0.0.1:5000']
-
     while True:
+        _tunnel_restart_event.clear()
+        cfg = load_tunnel_config()
+        fixed_url = str(cfg.get('fixedUrl', '') or '').strip().rstrip('/')
+        cf_token = str(cfg.get('cloudflareToken', '') or '').strip()
+
+        if fixed_url and not cf_token:
+            kill_existing_cloudflared()
+            CURRENT_TUNNEL_URL = fixed_url
+            print(f"[+] Su dung Fixed URL da cau hinh: {fixed_url}")
+            sync_tunnel_to_firebase(fixed_url)
+            update_tray_menu()
+            _tunnel_restart_event.wait()
+            continue
+
+        if not os.path.exists(CLOUDFLARED_BIN):
+            print(f"[!] Khong tim thay cloudflared.exe tai: {CLOUDFLARED_BIN}")
+            _tunnel_restart_event.wait(timeout=15)
+            continue
+
+        kill_existing_cloudflared()
+        if cf_token:
+            if fixed_url:
+                CURRENT_TUNNEL_URL = fixed_url
+                print(f"[+] Khoi dong Cloudflare Named Tunnel -> {fixed_url}")
+                sync_tunnel_to_firebase(fixed_url)
+                update_tray_menu()
+            cmd = [CLOUDFLARED_BIN, 'tunnel', 'run', '--token', cf_token]
+        else:
+            print("[+] Dang khoi dong Cloudflare Quick Tunnel chay ngam...")
+            cmd = [CLOUDFLARED_BIN, 'tunnel', '--url', 'http://127.0.0.1:5000']
+
         try:
-            print("[+] Dang khoi dong Cloudflare Tunnel chay ngam...")
             tunnel_process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -167,8 +186,10 @@ def run_tunnel_worker():
             for line in iter(tunnel_process.stdout.readline, ''):
                 if not line:
                     break
+                if _tunnel_restart_event.is_set():
+                    break
                 m = url_regex.search(line)
-                if m:
+                if m and not cf_token:
                     url = m.group(0).strip()
                     CURRENT_TUNNEL_URL = url
                     print(f"\n[CLOUDFLARE HTTPS SAN SANG]: {url}\n")
@@ -178,14 +199,26 @@ def run_tunnel_worker():
             tunnel_process.wait()
         except Exception as e:
             print(f"[!] Tunnel worker gap loi: {e}")
+        finally:
+            tunnel_process = None
 
-        time.sleep(5)
+        if not _tunnel_restart_event.is_set():
+            time.sleep(5)
 
 @app.route('/')
 def serve_index():
     if os.path.exists(INDEX_HTML):
         return send_file(INDEX_HTML)
     return "EE Lab Server is running", 200
+
+@app.route('/sw.js')
+def serve_sw():
+    sw_path = os.path.join(SCRIPT_DIR, 'sw.js')
+    if os.path.isfile(sw_path):
+        resp = send_file(sw_path, mimetype='application/javascript')
+        resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        return resp
+    return jsonify({"error": "sw.js not found"}), 404
 
 @app.route('/<path:filename>')
 def serve_static(filename):
@@ -653,6 +686,105 @@ def proxy_bedlight_api(subpath):
             'target': target_url
         }), 502
 
+def _resolve_python_exe():
+    exe = sys.executable or 'python'
+    if exe.lower().endswith('pythonw.exe'):
+        alt = exe[:-5] + '.exe'
+        if os.path.isfile(alt):
+            return alt
+    return exe
+
+def find_espota_script():
+    candidates = [
+        os.path.expanduser(r'~/.platformio/packages/framework-arduinoespressif32/tools/espota.py'),
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    pkg_root = os.path.expanduser(r'~/.platformio/packages')
+    if os.path.isdir(pkg_root):
+        found = glob.glob(os.path.join(pkg_root, '**', 'espota.py'), recursive=True)
+        if found:
+            return found[0]
+    return None
+
+@app.route('/api/ota/targets', methods=['GET'])
+def get_ota_targets():
+    bl_parsed = urllib.parse.urlparse(get_bedlight_base_url())
+    bl_ip = bl_parsed.hostname or DEFAULT_BEDLIGHT_FALLBACK_IP
+    return jsonify({
+        'ok': True,
+        'espotaReady': bool(find_espota_script()),
+        'targets': {
+            'bedlight': bl_ip,
+            'fft': DEFAULT_FFT_IP
+        }
+    })
+
+@app.route('/api/ota/upload', methods=['POST'])
+def handle_ota_upload():
+    espota_path = find_espota_script()
+    if not espota_path:
+        return jsonify({'ok': False, 'error': 'Khong tim thay espota.py trong ~/.platformio/packages'}), 500
+
+    file_obj = request.files.get('file') or (next(iter(request.files.values()), None) if request.files else None)
+    if not file_obj or not file_obj.filename:
+        return jsonify({'ok': False, 'error': 'Thieu tep firmware (.bin)'}), 400
+    if not file_obj.filename.lower().endswith('.bin'):
+        return jsonify({'ok': False, 'error': 'Chi ho tro dinh dang .bin'}), 400
+
+    target = str(request.form.get('target', 'bedlight') or 'bedlight').strip().lower()
+    if target == 'bedlight':
+        target_ip = urllib.parse.urlparse(get_bedlight_base_url()).hostname or DEFAULT_BEDLIGHT_FALLBACK_IP
+    elif target == 'fft':
+        target_ip = DEFAULT_FFT_IP
+    elif target == 'custom':
+        target_ip = str(request.form.get('ip', '') or '').strip()
+    else:
+        return jsonify({'ok': False, 'error': f'Target khong hop le: {target}'}), 400
+
+    if not target_ip or not re.match(r'^[a-zA-Z0-9.\-]+$', target_ip):
+        return jsonify({'ok': False, 'error': 'Dia chi IP/Hostname muc tieu khong hop le'}), 400
+
+    try:
+        ota_port = int(request.form.get('port', 3232) or 3232)
+    except Exception:
+        ota_port = 3232
+
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(suffix='.bin', prefix='ee_ota_')
+        os.close(fd)
+        file_obj.save(tmp_path)
+        size_bytes = os.path.getsize(tmp_path)
+        if size_bytes <= 0 or size_bytes > 8 * 1024 * 1024:
+            return jsonify({'ok': False, 'error': f'Kich thuoc firmware khong hop le ({size_bytes} bytes)'}), 400
+
+        creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if sys.platform == 'win32' else 0
+        cmd = [_resolve_python_exe(), espota_path, '-i', target_ip, '-p', str(ota_port), '-f', tmp_path, '-r']
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, creationflags=creationflags)
+        output = ((proc.stdout or '') + '\n' + (proc.stderr or '')).strip()
+        ok = (proc.returncode == 0)
+        return jsonify({
+            'ok': ok,
+            'target': target,
+            'targetIp': target_ip,
+            'port': ota_port,
+            'sizeBytes': size_bytes,
+            'returncode': proc.returncode,
+            'output': output
+        }), (200 if ok else 500)
+    except subprocess.TimeoutExpired:
+        return jsonify({'ok': False, 'targetIp': target_ip, 'error': 'Het thoi gian cho OTA (timeout 120s)'}), 504
+    except Exception as e:
+        return jsonify({'ok': False, 'targetIp': target_ip, 'error': str(e)}), 500
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
 @app.route('/api/tunnel')
 def get_tunnel():
     return jsonify({
@@ -666,19 +798,56 @@ def get_tunnel():
 def handle_tunnel_config():
     global CURRENT_TUNNEL_URL
     if request.method == 'POST':
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         try:
+            cfg = load_tunnel_config()
+            if 'fixedUrl' in data:
+                furl = str(data.get('fixedUrl') or '').strip().rstrip('/')
+                if furl:
+                    cfg['fixedUrl'] = furl
+                else:
+                    cfg.pop('fixedUrl', None)
+            if data.get('clearToken'):
+                cfg.pop('cloudflareToken', None)
+            elif 'cloudflareToken' in data:
+                tok = str(data.get('cloudflareToken') or '').strip()
+                if tok:
+                    cfg['cloudflareToken'] = tok
+
             with open(TUNNEL_CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2)
-            if data.get('fixedUrl'):
-                CURRENT_TUNNEL_URL = data['fixedUrl'].strip()
+                json.dump(cfg, f, indent=2)
+
+            if cfg.get('fixedUrl'):
+                CURRENT_TUNNEL_URL = cfg['fixedUrl']
                 sync_tunnel_to_firebase(CURRENT_TUNNEL_URL)
                 update_tray_menu()
-            return jsonify({'status': 'ok', 'config': data})
+
+            restart_tunnel_worker()
+            mode = 'named' if cfg.get('cloudflareToken') else ('fixed' if cfg.get('fixedUrl') else 'quick')
+            return jsonify({
+                'status': 'ok',
+                'ok': True,
+                'mode': mode,
+                'hasToken': bool(cfg.get('cloudflareToken')),
+                'fixedUrl': cfg.get('fixedUrl', ''),
+                'currentTunnelUrl': CURRENT_TUNNEL_URL
+            })
         except Exception as e:
-            return jsonify({'status': 'error', 'message': str(e)}), 500
+            return jsonify({'status': 'error', 'ok': False, 'message': str(e)}), 500
     else:
-        return jsonify(load_tunnel_config())
+        cfg = load_tunnel_config()
+        tok = str(cfg.get('cloudflareToken', '') or '').strip()
+        mode = 'named' if tok else ('fixed' if cfg.get('fixedUrl') else 'quick')
+        masked = f"{tok[:6]}...{tok[-4:]}" if len(tok) > 12 else ('***' if tok else '')
+        return jsonify({
+            'ok': True,
+            'mode': mode,
+            'fixedUrl': cfg.get('fixedUrl', ''),
+            'hasToken': bool(tok),
+            'tokenMasked': masked,
+            'bedlightHost': cfg.get('bedlightHost', ''),
+            'currentTunnelUrl': CURRENT_TUNNEL_URL
+        })
 
 @app.route('/api/pinout')
 def get_pinout():
@@ -817,28 +986,50 @@ def api_save_ai_cache():
     elif 'cache' in data and isinstance(data['cache'], dict):
         save_ai_cache_dict(data['cache'])
         return jsonify({'ok': True, 'count': len(data['cache'])})
-    return jsonify({'ok': False, 'message': 'Thiếu dữ liệu cache'}), 400
-
-@app.route('/api/ai/cache/delete', methods=['POST'])
-def api_delete_ai_cache():
-    data = request.get_json(silent=True) or {}
-    name = data.get('name', '').strip()
-    if not name:
-        return jsonify({'ok': False, 'message': 'Thiếu tên linh kiện'}), 400
-    clean_key = str(name).strip().upper()
-    current = load_ai_cache_dict()
-    deleted = False
-    if clean_key in current:
-        del current[clean_key]
-        deleted = True
-    alt_key = re.sub(r'[\s\-_]', '', clean_key)
-    if alt_key in current:
-        del current[alt_key]
-        deleted = True
-    if deleted:
-        save_ai_cache_dict(current)
-        return jsonify({'ok': True, 'deleted': clean_key})
-    return jsonify({'ok': False, 'message': 'Không tìm thấy'}), 404
+    return jsonify({'ok': False, 'message': 'Thiếu dữ liệu cache'}), 400
+
+
+
+@app.route('/api/ai/cache/delete', methods=['POST'])
+
+def api_delete_ai_cache():
+
+    data = request.get_json(silent=True) or {}
+
+    name = data.get('name', '').strip()
+
+    if not name:
+
+        return jsonify({'ok': False, 'message': 'Thiếu tên linh kiện'}), 400
+
+    clean_key = str(name).strip().upper()
+
+    current = load_ai_cache_dict()
+
+    deleted = False
+
+    if clean_key in current:
+
+        del current[clean_key]
+
+        deleted = True
+
+    alt_key = re.sub(r'[\s\-_]', '', clean_key)
+
+    if alt_key in current:
+
+        del current[alt_key]
+
+        deleted = True
+
+    if deleted:
+
+        save_ai_cache_dict(current)
+
+        return jsonify({'ok': True, 'deleted': clean_key})
+
+    return jsonify({'ok': False, 'message': 'Không tìm thấy'}), 404
+
 
 
 @app.route('/api/ai/overview', methods=['POST'])

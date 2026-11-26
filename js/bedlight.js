@@ -26,11 +26,20 @@ let blHeaderTimer = null;
 let blSlideAt = 0;
 let blWxLoaded = false;
 
+function blIsHostedRemote() {
+  return (
+    window.location.protocol === 'https:' &&
+    (window.location.hostname.endsWith('.github.io') ||
+     window.location.hostname.endsWith('.netlify.app') ||
+     window.location.hostname.endsWith('.vercel.app') ||
+     window.location.hostname.endsWith('.pages.dev'))
+  );
+}
+
 function getBedlightApiBase() {
   if (
     window.location.port === '5000' ||
-    window.location.hostname.endsWith('.trycloudflare.com') ||
-    window.location.hostname.endsWith('.ngrok-free.app')
+    (window.location.protocol === 'https:' && !blIsHostedRemote())
   ) {
     return window.location.origin;
   }
@@ -42,16 +51,6 @@ function getBedlightApiBase() {
 
 function getBedlightFallbackHost() {
   return (localStorage.getItem('ee_bedlight_last_ip') || localStorage.getItem('ee_bedlight_host') || '192.168.100.205').trim();
-}
-
-function blIsHostedRemote() {
-  return (
-    window.location.protocol === 'https:' &&
-    !window.location.hostname.endsWith('.trycloudflare.com') &&
-    !window.location.hostname.endsWith('.ngrok-free.app') &&
-    window.location.hostname !== 'localhost' &&
-    window.location.hostname !== '127.0.0.1'
-  );
 }
 
 async function blFetchWithTimeout(url, options = {}, timeoutMs = 6000) {
@@ -241,6 +240,8 @@ function buildBedlightUI() {
               <button onclick="blCtrl({fft_theme:3})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">3:Sóng</button>
               <button onclick="blCtrl({fft_theme:4})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">4:Nyan</button>
               <button onclick="blCtrl({fft_theme:5})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">5:Bánh kem</button>
+              <button onclick="blCtrl({fft_theme:6})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">6:Giờ+TT</button>
+              <button onclick="blCtrl({fft_theme:7})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">7:Sao băng</button>
             </div>
           </div>
         </div>
@@ -276,6 +277,7 @@ function buildBedlightUI() {
               <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Thời tiết P. Bình Tiên, Q.6</span>
               <button onclick="blLoadWeather(true)" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">Làm mới</button>
             </div>
+            <div id="blRainAlertBanner" class="hidden mb-2.5 px-3 py-2 rounded-xl bg-sky-900/60 border border-sky-400/50 text-sky-100 text-xs font-medium"></div>
             <div id="blWxHourly" class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center text-xs mb-2.5"><div class="col-span-6 text-slate-400">Đang tải...</div></div>
             <div id="blWxDaily" class="flex flex-col gap-1 text-xs"></div>
           </div>
@@ -298,6 +300,9 @@ function buildBedlightUI() {
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ đêm (20..23h)<input id="blCNigH" type="number" min="20" max="23" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tắt hẳn (0..4h)<input id="blCCurH" type="number" min="0" max="4" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ thức dậy (5..9h)<input id="blCWakH" type="number" min="5" max="9" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD ngày (30..255)<input id="blCLcdBrAct" type="number" min="30" max="255" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD đêm (5..150)<input id="blCLcdBrDim" type="number" min="5" max="150" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Tự mờ LCD sau (giây)<input id="blCLcdDimSec" type="number" min="10" max="600" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
             </div>
             <div class="flex gap-2 mt-3 text-xs">
               <button onclick="blSaveSettings(false)" class="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu vào Flash</button>
@@ -338,6 +343,37 @@ function buildBedlightUI() {
             </div>
             <div id="blSysHealth" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs"></div>
           </div>
+        </div>
+
+        <!-- WEB OTA UPLOADER -->
+        <div class="bg-slate-900 border border-amber-500/30 rounded-2xl p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
+            <span class="text-xs font-bold text-amber-400 uppercase tracking-wide">Nạp Firmware OTA qua Wi-Fi (LAN)</span>
+            <span id="blOtaHint" class="text-[11px] text-slate-400 font-mono">Gateway -> ArduinoOTA :3232</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs mb-2">
+            <div>
+              <span class="text-slate-400 block mb-1">Bo mạch đích</span>
+              <select id="blOtaTarget" onchange="blOnOtaTargetChange()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="bedlight">Smart Bedlight (192.168.100.205)</option>
+                <option value="fft">LED Matrix FFT 32x16 (192.168.100.145)</option>
+                <option value="custom">IP / Hostname tùy chỉnh</option>
+              </select>
+            </div>
+            <div id="blOtaCustomIpWrap" class="hidden">
+              <span class="text-slate-400 block mb-1">IP tùy chỉnh</span>
+              <input id="blOtaCustomIp" type="text" placeholder="192.168.100.x" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+            </div>
+            <div class="sm:col-span-2" id="blOtaFileWrap">
+              <span class="text-slate-400 block mb-1">Chọn file firmware.bin</span>
+              <div class="flex flex-wrap gap-2">
+                <input id="blOtaFile" type="file" accept=".bin,application/octet-stream" class="flex-1 min-w-[180px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200">
+                <button id="blOtaBtn" onclick="blStartOtaUpload()" class="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-400 text-white font-semibold">Nạp Firmware OTA</button>
+              </div>
+            </div>
+          </div>
+          <div id="blOtaStatus" class="text-xs text-slate-400">Chọn đúng file .bin của Bedlight hoặc ESP32 FFT rồi bấm Nạp (không cần mở VS Code / PlatformIO).</div>
+          <pre id="blOtaLog" class="hidden mt-2 bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-[11px] text-slate-300 font-mono max-h-40 overflow-auto whitespace-pre-wrap"></pre>
         </div>
       </div>
 
@@ -403,6 +439,7 @@ function buildBedlightUI() {
           <div id="blLogStats" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs mb-3"></div>
           <canvas id="blLogChart" width="960" height="240" class="w-full h-60 bg-slate-950 border border-slate-800 rounded-xl block"></canvas>
           <div id="blLogInfo" class="text-xs text-slate-400 mt-2">Vàng: Nhiệt độ (°C) | Xanh dương: Độ ẩm (%) | Nền xanh: Radar có người | Vạch cam: Đèn | Vạch ngọc: Quạt</div>
+          <div id="blSleepAnalysis" class="mt-3 flex flex-col gap-3"></div>
         </div>
       </div>
     </div>
@@ -557,6 +594,7 @@ function blShowTab(idx) {
         : 'whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white';
     }
   }
+  if (idx === 1) blLoadOtaTargets();
   if (idx === 2) blLoadIrList();
   if (idx === 3) blLoadGifs();
   if (idx === 4) blLoadLogs();
@@ -688,7 +726,18 @@ function blApplyStatus(d) {
   fb.className = `text-[11px] px-2.5 py-0.5 rounded-full border ${d.fftOnline ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/15 border-amber-500/40 text-amber-300'}`;
 
   blEl('blFftMode').textContent = d.fftMode == 2 ? 'TỰ ĐỘNG SYNC' : (d.fftMode == 1 ? 'THỦ CÔNG' : 'TẮT');
-  blEl('blFftTheme').textContent = `Chủ đề ${d.fftTheme}`;
+  const blThemeLabels = ['0: F1', '1: Lửa', '2: Mưa', '3: Sóng', '4: Nyan', '5: Bánh kem', '6: Giờ+TT', '7: Sao băng'];
+  blEl('blFftTheme').textContent = blThemeLabels[d.fftTheme] || `Chủ đề ${d.fftTheme}`;
+  const rainBanner = blEl('blRainAlertBanner');
+  if (rainBanner) {
+    const rp = Number(d.rainAlertPct || 0);
+    if (rp >= 70) {
+      rainBanner.textContent = `Cảnh báo mưa sắp tới (3h tới): xác suất ${rp}% — nhớ mang áo mưa / đóng cửa sổ!`;
+      rainBanner.classList.remove('hidden');
+    } else {
+      rainBanner.classList.add('hidden');
+    }
+  }
   blEl('blFftTrack').textContent = d.fftTrack || '--';
   blEl('blFftBrLbl').textContent = d.fftBr;
   if (document.activeElement !== blEl('blFftBr')) blEl('blFftBr').value = d.fftBr;
@@ -727,6 +776,9 @@ function blApplyStatus(d) {
     blEl('blCNigH').value = d.settings.nigHour;
     blEl('blCCurH').value = d.settings.curHour;
     blEl('blCWakH').value = d.settings.wakHour;
+    if (blEl('blCLcdBrAct')) blEl('blCLcdBrAct').value = d.settings.lcdBrAct ?? 220;
+    if (blEl('blCLcdBrDim')) blEl('blCLcdBrDim').value = d.settings.lcdBrDim ?? 15;
+    if (blEl('blCLcdDimSec')) blEl('blCLcdDimSec').value = d.settings.lcdDimSec ?? 25;
     blEl('blLatIn').value = d.lat;
     blEl('blLonIn').value = d.lon;
     if (d.slots) {
@@ -819,7 +871,10 @@ async function blSaveSettings(reset) {
     eveHour: blEl('blCEveH').value,
     nigHour: blEl('blCNigH').value,
     curHour: blEl('blCCurH').value,
-    wakHour: blEl('blCWakH').value
+    wakHour: blEl('blCWakH').value,
+    lcdBrAct: blEl('blCLcdBrAct').value,
+    lcdBrDim: blEl('blCLcdBrDim').value,
+    lcdDimSec: blEl('blCLcdDimSec').value
   };
   const r = await blPostForm('settings', body);
   blCfgInit = false;
@@ -987,12 +1042,14 @@ async function blLoadLogs() {
     const txt = await r.text();
     blCachedLogs = txt.trim().split('\n').slice(1).filter(Boolean).map(l => {
       const p = l.split(',');
+      const lampBr = parseInt(p[6], 10) || 0;
       return {
         ts: p[0],
         t: parseFloat(p[1]) || 0,
         h: parseFloat(p[2]) || 0,
         occ: (parseInt(p[4], 10) || 0) > 0,
-        lamp: (parseInt(p[6], 10) || 0) > 0,
+        lampBr,
+        lamp: lampBr > 0,
         fan: (parseInt(p[7], 10) || 0) > 0
       };
     });
@@ -1053,6 +1110,169 @@ function blDrawLogs() {
   ctx.fillText(rows[0].ts.slice(5, 16), padL, c.height - 4);
   ctx.fillText(rows[rows.length - 1].ts.slice(5, 16), c.width - padR - 74, c.height - 4);
   blEl('blLogInfo').textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} -> ${rows[rows.length - 1].ts})`;
+  blRenderSleepAndUsageAnalysis(blCachedLogs);
+}
+
+function blRenderSleepAndUsageAnalysis(allRows) {
+  const host = blEl('blSleepAnalysis');
+  if (!host) return;
+  if (!allRows || allRows.length < 2) {
+    host.innerHTML = '';
+    return;
+  }
+
+  const daily = {};
+  const nights = {};
+  const pad2 = n => String(n).padStart(2, '0');
+  const fmtHm = ms => {
+    const d = new Date(ms);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  };
+  const fmtDur = mins => {
+    const m = Math.max(0, Math.round(mins));
+    const h = Math.floor(m / 60), rm = m % 60;
+    return h > 0 ? `${h}g ${rm}p` : `${rm}p`;
+  };
+
+  allRows.forEach((rw, i) => {
+    const dt = new Date(String(rw.ts || '').replace(' ', 'T'));
+    if (isNaN(dt.getTime())) return;
+    let stepMin = 5;
+    if (i > 0) {
+      const prevDt = new Date(String(allRows[i - 1].ts || '').replace(' ', 'T'));
+      const diff = (dt - prevDt) / 60000;
+      if (diff >= 1 && diff <= 15) stepMin = diff;
+    }
+
+    const dayKey = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+    if (!daily[dayKey]) daily[dayKey] = { lampMin: 0, fanMin: 0, occMin: 0, tSum: 0, n: 0 };
+    if (rw.lamp) daily[dayKey].lampMin += stepMin;
+    if (rw.fan) daily[dayKey].fanMin += stepMin;
+    if (rw.occ) daily[dayKey].occMin += stepMin;
+    daily[dayKey].tSum += rw.t;
+    daily[dayKey].n += 1;
+
+    const hr = dt.getHours() + dt.getMinutes() / 60;
+    if (hr >= 20 || hr <= 11.5) {
+      const nDt = new Date(dt);
+      if (hr <= 11.5) nDt.setDate(nDt.getDate() - 1);
+      const nKey = `${nDt.getFullYear()}-${pad2(nDt.getMonth() + 1)}-${pad2(nDt.getDate())}`;
+      if (!nights[nKey]) nights[nKey] = { pts: [], tSum: 0, n: 0 };
+      if (rw.occ && (rw.lampBr || 0) <= 65) {
+        nights[nKey].pts.push({ t: dt.getTime(), temp: rw.t });
+      }
+      nights[nKey].tSum += rw.t;
+      nights[nKey].n += 1;
+    }
+  });
+
+  const nightList = Object.keys(nights).sort().slice(-7).reverse().map(k => {
+    const pts = nights[k].pts;
+    if (pts.length < 2) return null;
+    let best = null, cur = { s: pts[0].t, e: pts[0].t, tSum: pts[0].temp, c: 1 };
+    for (let i = 1; i < pts.length; i++) {
+      if ((pts[i].t - cur.e) <= 20 * 60000) {
+        cur.e = pts[i].t;
+        cur.tSum += pts[i].temp;
+        cur.c += 1;
+      } else {
+        if (!best || (cur.e - cur.s) > (best.e - best.s)) best = cur;
+        cur = { s: pts[i].t, e: pts[i].t, tSum: pts[i].temp, c: 1 };
+      }
+    }
+    if (!best || (cur.e - cur.s) > (best.e - best.s)) best = cur;
+    const durMin = Math.round((best.e - best.s) / 60000);
+    if (durMin < 30) return null;
+    return {
+      date: k,
+      bed: fmtHm(best.s),
+      wake: fmtHm(best.e),
+      durMin,
+      shortNap: durMin < 90,
+      avgTemp: (best.tSum / best.c).toFixed(1)
+    };
+  }).filter(Boolean);
+
+  const dayKeys = Object.keys(daily).sort().slice(-7);
+  let weekLampMin = 0, weekFanMin = 0, maxBarH = 1;
+  dayKeys.forEach(k => {
+    weekLampMin += daily[k].lampMin;
+    weekFanMin += daily[k].fanMin;
+    const lh = daily[k].lampMin / 60, fh = daily[k].fanMin / 60;
+    if (lh > maxBarH) maxBarH = lh;
+    if (fh > maxBarH) maxBarH = fh;
+  });
+  const fullNights = nightList.filter(x => !x.shortNap);
+  const avgSleepMin = fullNights.length
+    ? fullNights.reduce((a, b) => a + b.durMin, 0) / fullNights.length
+    : (nightList.length ? nightList.reduce((a, b) => a + b.durMin, 0) / nightList.length : 0);
+  const latestNight = nightList[0];
+
+  const nightRowsHtml = nightList.length
+    ? nightList.map(n => `
+      <tr class="border-t border-slate-800/80">
+        <td class="py-1.5 pr-2 font-mono text-slate-300">${n.date.slice(5)}</td>
+        <td class="py-1.5 px-2 text-cyan-300 font-medium">${n.bed}</td>
+        <td class="py-1.5 px-2 text-emerald-300 font-medium">${n.wake}</td>
+        <td class="py-1.5 px-2 text-white font-semibold">${fmtDur(n.durMin)}${n.shortNap ? ' <span class="text-[10px] text-amber-400">(Ngắn)</span>' : ''}</td>
+        <td class="py-1.5 pl-2 text-right text-amber-300">${n.avgTemp}°C</td>
+      </tr>`).join('')
+    : '<tr><td colspan="5" class="py-2 text-slate-500 text-center">Chưa có đủ dữ liệu ban đêm (20h - 11h30) để ước lượng giấc ngủ.</td></tr>';
+
+  const usageBarsHtml = dayKeys.slice().reverse().map(k => {
+    const lh = daily[k].lampMin / 60;
+    const fh = daily[k].fanMin / 60;
+    const lw = Math.round((lh / maxBarH) * 100);
+    const fw = Math.round((fh / maxBarH) * 100);
+    return `
+      <div class="grid grid-cols-[48px_1fr_78px] items-center gap-2 text-[11px]">
+        <span class="font-mono text-slate-400">${k.slice(5)}</span>
+        <div class="flex flex-col gap-1">
+          <div class="h-1.5 bg-slate-900 rounded-full overflow-hidden"><div class="h-full bg-amber-400 rounded-full" style="width:${lw}%"></div></div>
+          <div class="h-1.5 bg-slate-900 rounded-full overflow-hidden"><div class="h-full bg-cyan-400 rounded-full" style="width:${fw}%"></div></div>
+        </div>
+        <span class="text-right font-mono text-slate-300">${lh.toFixed(1)}g / ${fh.toFixed(1)}g</span>
+      </div>`;
+  }).join('');
+
+  host.innerHTML = `
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+        <div class="text-slate-400 text-[11px]">Ngủ TB / đêm</div>
+        <b class="text-sm text-emerald-300">${avgSleepMin > 0 ? fmtDur(avgSleepMin) : '--'}</b>
+      </div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+        <div class="text-slate-400 text-[11px]">Đêm gần nhất</div>
+        <b class="text-sm text-white">${latestNight ? `${latestNight.bed} → ${latestNight.wake}` : '--'}</b>
+      </div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+        <div class="text-slate-400 text-[11px]">Tổng Đèn (${dayKeys.length}n)</div>
+        <b class="text-sm text-amber-300">${(weekLampMin / 60).toFixed(1)} giờ</b>
+      </div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+        <div class="text-slate-400 text-[11px]">Tổng Quạt (${dayKeys.length}n)</div>
+        <b class="text-sm text-cyan-300">${(weekFanMin / 60).toFixed(1)} giờ</b>
+      </div>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+        <div class="font-semibold text-emerald-400 mb-2">Ước lượng Giấc ngủ gần đây</div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-[11px]">
+            <thead><tr class="text-slate-400"><th>Đêm</th><th class="px-2">Ngủ</th><th class="px-2">Dậy</th><th class="px-2">Thời lượng</th><th class="text-right">Nhiệt độ</th></tr></thead>
+            <tbody>${nightRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+        <div class="flex items-center justify-between mb-2">
+          <span class="font-semibold text-cyan-400">Thời gian bật Đèn / Quạt (7 ngày)</span>
+          <span class="text-[10px] text-slate-400"><span class="text-amber-400">■</span> Đèn &nbsp;<span class="text-cyan-400">■</span> Quạt</span>
+        </div>
+        <div class="flex flex-col gap-2">${usageBarsHtml || '<div class="text-slate-500">Chưa có dữ liệu.</div>'}</div>
+      </div>
+    </div>
+  `;
 }
 
 async function blDownloadCsv() {
@@ -1078,18 +1298,197 @@ async function blClearLogs() {
 // --- Tích hợp Tab 2. Server & ĐT trong Settings Modal ---
 async function loadBedlightHostSetting() {
   const inp = blEl('bedlightHostInput');
-  if (!inp) return;
-  inp.value = getBedlightFallbackHost();
-  try {
-    const res = await fetch(getBedlightApiBase() + '/api/bedlight/config');
-    if (res.ok) {
-      const cfg = await res.json();
-      if (cfg.bedlightHost) {
-        inp.value = cfg.bedlightHost;
-        localStorage.setItem('ee_bedlight_host', cfg.bedlightHost);
+  if (inp) {
+    inp.value = getBedlightFallbackHost();
+    try {
+      const res = await fetch(getBedlightApiBase() + '/api/bedlight/config');
+      if (res.ok) {
+        const cfg = await res.json();
+        if (cfg.bedlightHost) {
+          inp.value = cfg.bedlightHost;
+          localStorage.setItem('ee_bedlight_host', cfg.bedlightHost);
+        }
       }
+    } catch (e) {}
+  }
+  loadTunnelConfigSetting();
+}
+
+async function loadTunnelConfigSetting() {
+  const urlIn = blEl('tunnelFixedUrlInput');
+  const tokIn = blEl('tunnelCfTokenInput');
+  const badge = blEl('tunnelModeBadge');
+  const st = blEl('tunnelConfigStatus');
+  if (!urlIn || !tokIn) return;
+  try {
+    const res = await fetch(getBedlightApiBase() + '/api/tunnel/config');
+    if (!res.ok) return;
+    const d = await res.json();
+    urlIn.value = d.fixedUrl || '';
+    tokIn.value = '';
+    tokIn.placeholder = d.hasToken
+      ? `Đã lưu Token (${d.tokenMasked}) — để trống nếu giữ nguyên`
+      : 'Dán Cloudflare Tunnel Token (eyJh...) — để trống nếu dùng Quick Tunnel';
+    if (badge) {
+      badge.textContent = d.mode === 'named' ? 'Named Token' : (d.mode === 'fixed' ? 'Fixed URL' : 'Quick Tunnel');
+      badge.className = d.mode === 'named'
+        ? 'text-[10px] text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono'
+        : 'text-[10px] text-amber-300 bg-amber-500/20 px-1.5 py-0.5 rounded font-mono';
+    }
+    if (st && d.currentTunnelUrl) {
+      st.textContent = `HTTPS hiện tại: ${d.currentTunnelUrl}`;
+      st.className = 'text-[11px] text-center text-slate-400 font-medium';
     }
   } catch (e) {}
+}
+
+async function saveTunnelConfigSetting() {
+  const urlIn = blEl('tunnelFixedUrlInput');
+  const tokIn = blEl('tunnelCfTokenInput');
+  const st = blEl('tunnelConfigStatus');
+  if (!urlIn || !tokIn) return;
+  const fixedUrl = urlIn.value.trim();
+  const cloudflareToken = tokIn.value.trim();
+  const payload = { fixedUrl };
+  if (cloudflareToken) payload.cloudflareToken = cloudflareToken;
+
+  if (st) {
+    st.textContent = 'Đang lưu và khởi động lại Cloudflare Tunnel...';
+    st.className = 'text-[11px] text-center text-sky-400 font-medium';
+  }
+  try {
+    const res = await fetch(getBedlightApiBase() + '/api/tunnel/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    if (res.ok && d.ok) {
+      tokIn.value = '';
+      if (st) {
+        st.textContent = `✓ Đã chuyển sang chế độ ${d.mode}. Tunnel đang chạy!`;
+        st.className = 'text-[11px] text-center text-emerald-400 font-medium';
+      }
+      setTimeout(loadTunnelConfigSetting, 1500);
+    } else if (st) {
+      st.textContent = d.message || 'Lỗi lưu cấu hình Tunnel!';
+      st.className = 'text-[11px] text-center text-rose-400 font-medium';
+    }
+  } catch (e) {
+    if (st) {
+      st.textContent = 'Không kết nối được tới Gateway Laptop.';
+      st.className = 'text-[11px] text-center text-rose-400 font-medium';
+    }
+  }
+}
+
+async function resetTunnelToQuickMode() {
+  const st = blEl('tunnelConfigStatus');
+  if (!confirm('Xóa Fixed URL / Token và quay về Cloudflare Quick Tunnel tự động?')) return;
+  try {
+    const res = await fetch(getBedlightApiBase() + '/api/tunnel/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fixedUrl: '', clearToken: true })
+    });
+    const d = await res.json();
+    if (res.ok && d.ok) {
+      if (blEl('tunnelFixedUrlInput')) blEl('tunnelFixedUrlInput').value = '';
+      if (blEl('tunnelCfTokenInput')) blEl('tunnelCfTokenInput').value = '';
+      if (st) {
+        st.textContent = '✓ Đang khởi động lại Quick Tunnel (~4 giây)...';
+        st.className = 'text-[11px] text-center text-amber-300 font-medium';
+      }
+      setTimeout(loadTunnelConfigSetting, 4000);
+    }
+  } catch (e) {}
+}
+
+function blOnOtaTargetChange() {
+  const sel = blEl('blOtaTarget');
+  const wrap = blEl('blOtaCustomIpWrap');
+  const fWrap = blEl('blOtaFileWrap');
+  if (!sel || !wrap) return;
+  const isCustom = sel.value === 'custom';
+  wrap.classList.toggle('hidden', !isCustom);
+  if (fWrap) fWrap.className = isCustom ? '' : 'sm:col-span-2';
+}
+
+async function blLoadOtaTargets() {
+  try {
+    const r = await blFetchWithTimeout(getBedlightApiBase() + '/api/ota/targets', {}, 4000);
+    if (!r.ok) return;
+    const d = await r.json();
+    const sel = blEl('blOtaTarget');
+    if (sel && d.targets) {
+      sel.options[0].textContent = `Smart Bedlight (${d.targets.bedlight || '192.168.100.205'})`;
+      sel.options[1].textContent = `LED Matrix FFT 32x16 (${d.targets.fft || '192.168.100.145'})`;
+    }
+    const hint = blEl('blOtaHint');
+    if (hint) hint.textContent = d.espotaReady ? 'espota.py sẵn sàng (Port 3232)' : 'Thiếu espota.py trên PC';
+  } catch (e) {}
+}
+
+async function blStartOtaUpload() {
+  const sel = blEl('blOtaTarget');
+  const fileEl = blEl('blOtaFile');
+  const customEl = blEl('blOtaCustomIp');
+  const st = blEl('blOtaStatus');
+  const logEl = blEl('blOtaLog');
+  const btn = blEl('blOtaBtn');
+  if (!sel || !fileEl || !fileEl.files || !fileEl.files.length) {
+    return alert('Vui lòng chọn tệp firmware (.bin) trước!');
+  }
+  const f = fileEl.files[0];
+  if (!f.name.toLowerCase().endsWith('.bin')) {
+    return alert('Chỉ hỗ trợ tệp firmware định dạng .bin!');
+  }
+  const target = sel.value;
+  const customIp = customEl ? customEl.value.trim() : '';
+  if (target === 'custom' && !customIp) {
+    return alert('Nhập địa chi IP của ESP32 cần nạp!');
+  }
+  const label = sel.options[sel.selectedIndex]?.textContent || target;
+  if (!confirm(`Xác nhận nạp OTA tệp "${f.name}" (${Math.round(f.size / 1024)} KB) tới:\n${label}?`)) return;
+
+  const fd = new FormData();
+  fd.append('file', f, f.name);
+  fd.append('target', target);
+  if (target === 'custom') fd.append('ip', customIp);
+
+  if (btn) btn.disabled = true;
+  if (st) {
+    st.textContent = `Đang nạp OTA tới ${label}... Vui lòng không tắt nguồn ESP32!`;
+    st.className = 'text-xs text-amber-300 font-semibold';
+  }
+  if (logEl) { logEl.classList.add('hidden'); logEl.textContent = ''; }
+
+  try {
+    const res = await blFetchWithTimeout(getBedlightApiBase() + '/api/ota/upload', { method: 'POST', body: fd }, 125000);
+    const d = await res.json();
+    if (res.ok && d.ok) {
+      if (st) {
+        st.textContent = `✓ Nạp OTA thành công tới ${d.targetIp} (${Math.round((d.sizeBytes || f.size) / 1024)} KB)! ESP32 đang khởi động lại...`;
+        st.className = 'text-xs text-emerald-400 font-semibold';
+      }
+    } else {
+      if (st) {
+        st.textContent = `✕ Nạp OTA thất bại: ${d.error || 'Kiểm tra nguồn / WiFi ESP32'}`;
+        st.className = 'text-xs text-rose-400 font-semibold';
+      }
+    }
+    if (logEl && d.output) {
+      logEl.textContent = d.output;
+      logEl.classList.remove('hidden');
+    }
+  } catch (e) {
+    if (st) {
+      st.textContent = `✕ Lỗi gửi OTA qua Gateway: ${e.message || e}`;
+      st.className = 'text-xs text-rose-400 font-semibold';
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function saveBedlightHostSetting() {
