@@ -6,12 +6,12 @@ const BL_ACTIONS = [
   [1, '1. Bật/Tắt Đèn'], [2, '2. Bật/Tắt Quạt'], [3, '3. Đèn Ngủ/Max'],
   [4, '4. Giảm sáng (-)'], [5, '5. Tăng sáng (+)'], [6, '6. Đèn Tối đa 100%'],
   [7, '7. Tắt tất cả'], [8, '8. Mở GIF'], [9, '9. Tháo/Đọc SD'],
-  [10, '10. FFT Bật/Tắt'], [11, '11. FFT Tự động'], [12, '12. FFT Tăng sáng'],
+  [10, '10. FFT Bật/Tắt'], [11, '11. Bật/Tắt Tự động FFT'], [12, '12. FFT Tăng sáng'],
   [13, '13. FFT Giảm sáng'], [14, '14. FFT Tăng tốc'], [15, '15. FFT Giảm tốc'],
   [16, '16. FFT Chủ đề <'], [17, '17. FFT Chủ đề >'], [18, '18. Chủ đề 0: F1'],
   [19, '19. Chủ đề 1: Lửa'], [20, '20. Chủ đề 2: Mưa'], [21, '21. Chủ đề 3: Sóng'],
   [22, '22. Chủ đề 4: Nyan'], [23, '23. Chủ đề 5: Bánh kem'], [24, '24. Bật Quạt ON'],
-  [25, '25. FFT Ngủ/Max'], [26, '26. Bật/Tắt Tự động']
+  [25, '25. FFT Ngủ/Max'], [26, '26. Bật/Tắt Tự động Đèn']
 ];
 
 let blCurrentApp = sessionStorage.getItem('ee_active_workspace_app') || 'inventory';
@@ -166,7 +166,6 @@ function buildBedlightUI() {
             <span id="blSleepMeta" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">Hẹn giờ: Tắt</span>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button id="blAutoModeBtn" onclick="blCtrl({action:26})" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white text-xs font-semibold transition">Tự động (Đèn+FFT): ĐANG BẬT</button>
             <button onclick="blScene('work')" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white text-xs font-medium transition">Học / Làm việc</button>
             <button onclick="blScene('chill')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white text-xs font-medium transition">Thư giãn / Nghe nhạc</button>
             <button onclick="blScene('sleep')" class="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-600 border border-amber-500 text-white text-xs font-medium transition">Đi ngủ</button>
@@ -203,6 +202,7 @@ function buildBedlightUI() {
               <input id="blLampSlider" type="range" min="0" max="255" value="0" oninput="blOnSlide('lamp', this.value)" onchange="blCtrl({lamp:this.value})" class="w-full accent-cyan-400 cursor-pointer">
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs">
+              <button id="blAutoModeBtn" onclick="blCtrl({action:26})" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition">Tự động Đèn: ĐANG BẬT</button>
               <button onclick="blCtrl({action:1})" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Bật/Tắt Đèn</button>
               <button onclick="blCtrl({action:2})" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Bật/Tắt Quạt</button>
               <button onclick="blCtrl({action:3})" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Ngủ / Tối đa</button>
@@ -231,7 +231,7 @@ function buildBedlightUI() {
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs mb-2">
               <button onclick="blCtrl({fft_power:'toggle'})" class="px-2.5 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Bật/Tắt FFT</button>
-              <button onclick="blCtrl({fft_power:2})" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white">Tự động Sync</button>
+              <button id="blFftAutoBtn" onclick="blCtrl({action:11})" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition">Tự động FFT: ĐANG BẬT</button>
               <button onclick="blCtrl({action:25})" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Ngủ/Max FFT</button>
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs" id="blThemeBtns">
@@ -650,10 +650,18 @@ function blApplyStatus(d) {
   const ab = blEl('blAutoModeBtn');
   if (ab) {
     const autoOn = d.autoMode !== false;
-    ab.textContent = autoOn ? 'Tự động (Đèn+FFT): ĐANG BẬT' : 'Tự động (Đèn+FFT): ĐANG TẮT';
+    ab.textContent = autoOn ? 'Tự động Đèn: ĐANG BẬT' : 'Tự động Đèn: ĐANG TẮT';
     ab.className = autoOn
-      ? 'px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white text-xs font-semibold transition'
-      : 'px-3 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white text-xs font-semibold transition';
+      ? 'px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition'
+      : 'px-3 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white font-semibold transition';
+  }
+  const fbBtn = blEl('blFftAutoBtn');
+  if (fbBtn) {
+    const fftAutoOn = d.fftAutoMode !== false;
+    fbBtn.textContent = fftAutoOn ? 'Tự động FFT: ĐANG BẬT' : 'Tự động FFT: ĐANG TẮT';
+    fbBtn.className = fftAutoOn
+      ? 'px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition'
+      : 'px-2.5 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white font-semibold transition';
   }
 
   const rb = blEl('blRadarBadge');
