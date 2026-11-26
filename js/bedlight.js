@@ -11,7 +11,8 @@ const BL_ACTIONS = [
   [16, '16. FFT Chủ đề <'], [17, '17. FFT Chủ đề >'], [18, '18. Chủ đề 0: F1'],
   [19, '19. Chủ đề 1: Lửa'], [20, '20. Chủ đề 2: Mưa'], [21, '21. Chủ đề 3: Sóng'],
   [22, '22. Chủ đề 4: Nyan'], [23, '23. Chủ đề 5: Bánh kem'], [24, '24. Bật Quạt ON'],
-  [25, '25. FFT Ngủ/Max'], [26, '26. Bật/Tắt Tự động Đèn']
+  [25, '25. FFT Ngủ/Max'], [26, '26. Bật/Tắt Tự động Đèn'],
+  [27, '27. Màn hình < Trái'], [28, '28. Màn hình Phải >']
 ];
 
 let blCurrentApp = sessionStorage.getItem('ee_active_workspace_app') || 'inventory';
@@ -381,12 +382,12 @@ function buildBedlightUI() {
       <div id="blPane_2" class="hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
           <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
-            <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Cài đặt 25 Phím Remote IR</span>
+            <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Cài đặt 27 Phím Remote IR</span>
             <span id="blIrLastBadge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Mã vừa bấm: --</span>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs mb-2">
-            <button onclick="blIrOp('save')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu 25 phím vào Flash</button>
-            <button onclick="if(confirm('Khôi phục 25 phím về mặc định (chưa lưu Flash)?'))blIrOp('reset')" class="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định</button>
+            <button onclick="blIrOp('save')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu 27 phím vào Flash</button>
+            <button onclick="if(confirm('Khôi phục 27 phím về mặc định (chưa lưu Flash)?'))blIrOp('reset')" class="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định</button>
             <button onclick="blExportIr()" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white font-medium">Xuất .json</button>
             <input id="blIrFile" type="file" accept=".json,application/json" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs max-w-[210px]">
             <button onclick="blImportIr()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white">Khôi phục .json</button>
@@ -916,10 +917,10 @@ async function blLoadIrList() {
       st.textContent = `>>> ĐANG CHỜ BẤM REMOTE CHO PHÍM #${d.learnIdx + 1} <<<`;
       st.className = 'text-xs text-amber-400 font-semibold mb-2';
     } else if (d.unsaved) {
-      st.textContent = '* CÓ THAY ĐỔI CHƯA LƯU FLASH! Nhớ bấm [Lưu 24 phím vào Flash].';
+      st.textContent = '* CÓ THAY ĐỔI CHƯA LƯU FLASH! Nhớ bấm [Lưu 27 phím vào Flash].';
       st.className = 'text-xs text-amber-400 mb-2';
     } else {
-      st.textContent = 'Sẵn sàng. Bấm [Học] hoặc sửa mã HEX rồi bấm [Lưu 24 phím vào Flash].';
+      st.textContent = 'Sẵn sàng. Bấm [Học] hoặc sửa mã HEX rồi bấm [Lưu 27 phím vào Flash].';
       st.className = 'text-xs text-slate-400 mb-2';
     }
     blEl('blIrList').innerHTML = (d.keys || []).map(k =>
@@ -966,7 +967,7 @@ async function blImportIr() {
     headers: { 'Content-Type': 'application/json' },
     body: await f.text()
   });
-  blEl('blIrStatusMsg').textContent = r.ok ? 'Đã khôi phục và lưu 24 phím IR vào Flash!' : 'Tệp JSON không hợp lệ!';
+  blEl('blIrStatusMsg').textContent = r.ok ? 'Đã khôi phục và lưu 27 phím IR vào Flash!' : 'Tệp JSON không hợp lệ!';
   blLoadIrList();
 }
 
