@@ -470,8 +470,17 @@ async function switchWorkspaceApp(targetApp) {
   sessionStorage.setItem('ee_active_workspace_app', blCurrentApp);
   updateAppSwitcherStyles();
 
+  const desktopActions = blEl('inventoryDesktopActions');
+  if (desktopActions) {
+    if (blCurrentApp === 'bedlight') {
+      desktopActions.classList.add('hidden');
+      desktopActions.classList.remove('sm:flex');
+    } else {
+      desktopActions.classList.add('hidden', 'sm:flex');
+    }
+  }
+
   const invIds = [
-    'inventoryDesktopActions',
     'inventoryMobileQuick',
     'inventoryHeaderSection',
     'inventoryMainSection'
