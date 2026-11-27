@@ -30,7 +30,7 @@
       const total = parts.length;
       const missingDesc = parts.filter(p => !p.desc || !p.desc.trim()).length;
       const missingPinout = parts.filter(p => !p.pinout || !p.pinout.trim()).length;
-      const missingBuy = parts.filter(p => !p.buyUrl && (!p.buyShops || Object.keys(p.buyShops).length === 0)).length;
+      const missingBuy = parts.filter(p => !isBuyShopsLiveVerified(p.buyShops) && !(p.customBuyMeta && p.customBuyMeta.verified && p.customBuyMeta.priceNum > 0)).length;
 
       const elTotal = document.getElementById('batchStatTotal');
       const elDesc = document.getElementById('batchStatMissingDesc');
@@ -69,7 +69,7 @@
         const needDesc = doDesc && (!p.desc || !p.desc.trim());
         const needPinout = doPinout && (!p.pinout || !p.pinout.trim());
         const needPkg = doPkg && (!p.package || !p.package.trim());
-        const needBuy = doBuy && (!p.buyUrl && (!p.buyShops || Object.keys(p.buyShops).length === 0));
+        const needBuy = doBuy && (!isBuyShopsLiveVerified(p.buyShops) && !(p.customBuyMeta && p.customBuyMeta.verified && p.customBuyMeta.priceNum > 0));
         const needSubCat = doSubCat && ((isLogicCategory(p.category) || isAnalogCategory(p.category)) && !p.subCategory);
         return needDesc || needPinout || needPkg || needBuy || needSubCat;
       });
@@ -152,18 +152,19 @@
           } catch(e) {}
         }
 
-        // 3. TÌM LINK ĐẶT MUA 4 SHOP & GIÁ (TUYẾT NGA, HSHOP, CAKA, SHOPEE)
-        if (doBuy && (!p.buyUrl || !p.buyShops || Object.keys(p.buyShops).length === 0)) {
+        // 3. TÌM LINK ĐẶT MUA CHÍNH XÁC & GIÁ THỰC TẾ 4 SHOP
+        if (doBuy && !isBuyShopsLiveVerified(p.buyShops)) {
           try {
             const shops = await fetchShopLinksForPart(p.name, p.package || '');
-            if (shops) {
+            if (shops && shops.isLive) {
               p.buyShops = shops;
-              if (!p.buyUrl) {
-                p.buyUrl = shops.tuyetnga?.available ? shops.tuyetnga.url : (shops.caka?.available ? shops.caka.url : shops.shopee?.url);
+              const bestShopUrl = getCheapestVerifiedShopUrl(shops);
+              if ((!p.buyUrl || isSearchFallbackUrl(p.buyUrl)) && bestShopUrl) {
+                p.buyUrl = bestShopUrl;
               }
-              p.minPrice = getMinPriceString(shops);
+              p.minPrice = getMinPriceString(shops, p.customBuyMeta || null);
               updatedBuy++;
-              changes.push(`+ 4 Shop Mua & Giá`);
+              changes.push(p.minPrice ? `+ Link SP & Giá (${p.minPrice})` : `+ Đã quét 4 Shop`);
             }
           } catch(e) {}
         }
@@ -217,175 +218,67 @@
     }
 
     // ================= MODAL 8 & TIỆN ÍCH SO SÁNH GIÁ 4 SHOP =================
-    function getComponentPriceEstimate(name, pkg = '') {
-      const upper = (name || '').toUpperCase().trim();
-      
-      // 1. Logic IC họ 74xx
-      if (/^74|SN74|MC74|HD74/i.test(upper)) {
-        return {
-          tuyetnga: '5.500₫ - 8.000₫',
-          tuyetngaAvailable: true,
-          hshop: null,
-          hshopAvailable: false,
-          hshopNote: 'HShop không kinh doanh IC logic rời (bỏ qua)',
-          caka: '6.000₫ - 9.000₫',
-          cakaAvailable: true,
-          shopee: '4.000₫ - 7.000₫',
-          minPrice: '4k - 8k'
-        };
-      }
+    window._pendingCustomBuyMeta = null;
 
-      // 2. CMOS họ 40xx
-      if (/^CD40|HEF40|HCF40|MC140/i.test(upper)) {
-        return {
-          tuyetnga: '5.000₫ - 7.500₫',
-          tuyetngaAvailable: true,
-          hshop: null,
-          hshopAvailable: false,
-          hshopNote: 'HShop không kinh doanh IC logic rời (bỏ qua)',
-          caka: '5.500₫ - 8.500₫',
-          cakaAvailable: true,
-          shopee: '3.500₫ - 6.500₫',
-          minPrice: '3.5k - 7k'
-        };
-      }
-
-      // 3. NE555 / LM555 Timer
-      if (/555|NE556/i.test(upper)) {
-        return {
-          tuyetnga: '3.000₫ - 4.500₫',
-          tuyetngaAvailable: true,
-          hshop: '10.000₫ (Module)',
-          hshopAvailable: true,
-          caka: '4.000₫ - 5.500₫',
-          cakaAvailable: true,
-          shopee: '2.500₫ - 4.000₫',
-          minPrice: '2.5k - 4.5k'
-        };
-      }
-
-      // 4. Op-Amp (LM358, LM324, TL072, TL084, LM393...)
-      if (/LM358|LM324|TL072|TL082|TL074|TL084|LM393|LM339|NE5532|OP07/i.test(upper)) {
-        return {
-          tuyetnga: '4.000₫ - 7.000₫',
-          tuyetngaAvailable: true,
-          hshop: null,
-          hshopAvailable: false,
-          hshopNote: 'HShop ít bán Op-Amp cắm rời (bỏ qua)',
-          caka: '5.000₫ - 8.000₫',
-          cakaAvailable: true,
-          shopee: '3.500₫ - 6.000₫',
-          minPrice: '3.5k - 7k'
-        };
-      }
-
-      // 5. Driver / Transistor array (ULN2803, ULN2003, L293D, L298N)
-      if (/ULN2803|ULN2003|L293|L298/i.test(upper)) {
-        return {
-          tuyetnga: '8.000₫ - 12.000₫',
-          tuyetngaAvailable: true,
-          hshop: '15.000₫ - 20.000₫',
-          hshopAvailable: true,
-          caka: '9.000₫ - 14.000₫',
-          cakaAvailable: true,
-          shopee: '6.500₫ - 11.000₫',
-          minPrice: '6.5k - 12k'
-        };
-      }
-
-      // 6. Ổn áp (LM7805, 7805, 7812, LM317, AMS1117)
-      if (/7805|7812|7905|7912|LM317|AMS1117/i.test(upper)) {
-        return {
-          tuyetnga: '4.000₫ - 6.000₫',
-          tuyetngaAvailable: true,
-          hshop: '7.000₫ - 10.000₫',
-          hshopAvailable: true,
-          caka: '5.000₫ - 7.000₫',
-          cakaAvailable: true,
-          shopee: '3.000₫ - 5.500₫',
-          minPrice: '3k - 6k'
-        };
-      }
-
-      // 7. Optocoupler / Giao tiếp (PC817, 4N35, MAX232, MAX485)
-      if (/PC817|4N35|MAX232|MAX485|CH340/i.test(upper)) {
-        return {
-          tuyetnga: '2.500₫ - 6.000₫',
-          tuyetngaAvailable: true,
-          hshop: '12.000₫ (Module)',
-          hshopAvailable: true,
-          caka: '3.000₫ - 7.000₫',
-          cakaAvailable: true,
-          shopee: '2.000₫ - 5.000₫',
-          minPrice: '2k - 6k'
-        };
-      }
-
-      // 8. Vi điều khiển / Bo mạch (ESP32, ESP8266, STM32, Arduino Nano/Uno)
-      if (/ESP32|ESP8266|STM32|ATMEGA328|ARDUINO|NANO|UNO|RP2040/i.test(upper)) {
-        return {
-          tuyetnga: '85.000₫ - 95.000₫',
-          tuyetngaAvailable: true,
-          hshop: '105.000₫ - 125.000₫ (Hàng chuẩn)',
-          hshopAvailable: true,
-          caka: '88.000₫ - 99.000₫',
-          cakaAvailable: true,
-          shopee: '75.000₫ - 90.000₫',
-          minPrice: '75k - 110k'
-        };
-      }
-
-      // 9. Cảm biến / Hiển thị (BME280, DHT11, DHT22, HC-SR04, SSD1306, MPU6050)
-      if (/BME280|BMP280|DHT11|DHT22|HC-SR04|SSD1306|MPU6050|DS18B20/i.test(upper)) {
-        return {
-          tuyetnga: '18.000₫ - 45.000₫',
-          tuyetngaAvailable: true,
-          hshop: '25.000₫ - 55.000₫',
-          hshopAvailable: true,
-          caka: '20.000₫ - 50.000₫',
-          cakaAvailable: true,
-          shopee: '14.000₫ - 40.000₫',
-          minPrice: '14k - 45k'
-        };
-      }
-
-      // 10. Diode / Transistor / MOSFET công suất (1N4007, 2N2222, IRFZ44N...)
-      if (/1N400|1N4148|1N58|2N2222|2N3904|BC547|TIP|IRF/i.test(upper)) {
-        return {
-          tuyetnga: '1.000₫ - 10.000₫',
-          tuyetngaAvailable: true,
-          hshop: null,
-          hshopAvailable: false,
-          hshopNote: 'HShop không kinh doanh transistor/diode rời',
-          caka: '1.500₫ - 12.000₫',
-          cakaAvailable: true,
-          shopee: '800₫ - 8.000₫',
-          minPrice: '1k - 10k'
-        };
-      }
-
-      return {
-        tuyetnga: '5.000₫ - 15.000₫',
-        tuyetngaAvailable: true,
-        hshop: '15.000₫ - 30.000₫',
-        hshopAvailable: true,
-        caka: '6.000₫ - 18.000₫',
-        cakaAvailable: true,
-        shopee: '4.000₫ - 12.000₫',
-        minPrice: '4k - 15k'
-      };
+    function isSearchFallbackUrl(url = '') {
+      const u = String(url || '').trim();
+      if (!u) return true;
+      return /\/search\b|\/tim-kiem\b|shopee\.vn\/search/i.test(u);
     }
 
-    function getMinPriceString(shops) {
+    function isBuyShopsLiveVerified(shops) {
+      if (!shops || typeof shops !== 'object') return false;
+      if (shops.isLive === true) return true;
+      return ['tuyetnga', 'hshop', 'caka'].some((k) => shops[k] && shops[k].verified === true);
+    }
+
+    function parsePriceToNum(raw) {
+      if (raw === null || raw === undefined) return null;
+      if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
+      const s = String(raw).trim();
+      if (!s || /\b(k)\b/i.test(s)) return null;
+      const m = s.match(/(\d{1,3}(?:[.,]\d{3})+|\d{3,})/);
+      if (!m) return null;
+      const n = parseInt(m[1].replace(/[.,]/g, ''), 10);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+
+    function formatVndPrice(num) {
+      const n = parsePriceToNum(num);
+      if (!n) return '';
+      return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.') + '₫';
+    }
+
+    function getCheapestVerifiedShopUrl(shops) {
       if (!shops) return '';
-      const prices = [];
-      for (const k in shops) {
-        if (shops[k] && shops[k].available && shops[k].price) {
-          const m = shops[k].price.match(/(\d+(?:\.\d+)?)\s*[kK₫]/);
-          if (m) prices.push(shops[k].price);
+      const candidates = ['tuyetnga', 'hshop', 'caka']
+        .map((k) => shops[k])
+        .filter((item) => item && item.verified && item.url);
+      if (candidates.length === 0) return '';
+      const priced = candidates
+        .map((item) => ({ url: item.url, num: parsePriceToNum(item.priceNum ?? item.price) }))
+        .filter((x) => x.num && x.num > 0)
+        .sort((a, b) => a.num - b.num);
+      return priced.length > 0 ? priced[0].url : candidates[0].url;
+    }
+
+    function getMinPriceString(shops, customBuyMeta = null) {
+      const nums = [];
+      if (customBuyMeta && customBuyMeta.verified) {
+        const cn = parsePriceToNum(customBuyMeta.priceNum ?? customBuyMeta.price);
+        if (cn) nums.push(cn);
+      }
+      if (shops) {
+        for (const k of ['tuyetnga', 'hshop', 'caka']) {
+          const item = shops[k];
+          if (item && item.verified && item.available !== false) {
+            const n = parsePriceToNum(item.priceNum ?? item.price);
+            if (n) nums.push(n);
+          }
         }
       }
-      return prices.length > 0 ? prices[0].split(' - ')[0] : '';
+      if (nums.length === 0) return '';
+      return formatVndPrice(Math.min(...nums));
     }
 
     function generateShopLinksForPart(name, pkg = '') {
@@ -394,79 +287,245 @@
       const cleanPkg = (pkg || '').trim();
       const query = cleanPkg ? `${cleanName} ${cleanPkg}` : cleanName;
       const encodedQ = encodeURIComponent(query);
-      const isDip = /\bdip\b/i.test(cleanPkg);
-      const isSmd = /\b(smd|sop|soic|qfp)\b/i.test(cleanPkg);
-
-      const priceEst = getComponentPriceEstimate(cleanName, cleanPkg);
 
       return {
+        isLive: false,
         tuyetnga: {
           name: 'Điện tử Tuyết Nga',
           shortName: 'Tuyết Nga',
-          url: `https://dientutuyetnga.com/tim-kiem?q=${encodedQ}`,
-          price: priceEst.tuyetnga,
-          available: priceEst.tuyetngaAvailable !== false,
+          url: `https://dientutuyetnga.com/search?type=product&q=${encodedQ}`,
+          price: null,
+          priceNum: null,
+          available: true,
+          verified: false,
+          isSearchFallback: true,
           pkgMatch: true,
           theme: 'orange',
-          badgeText: isDip ? 'Đúng chân cắm DIP' : (isSmd ? 'Đúng chân dán SMD' : 'Chuẩn linh kiện')
+          note: 'Chưa quét trực tuyến'
         },
         hshop: {
           name: 'HShop.vn',
           shortName: 'HShop',
-          url: `https://hshop.vn/search?q=${encodedQ}`,
-          price: priceEst.hshop,
-          available: priceEst.hshopAvailable === true,
-          pkgMatch: priceEst.hshopAvailable === true,
+          url: `https://hshop.vn/search?query=${encodedQ}`,
+          price: null,
+          priceNum: null,
+          available: true,
+          verified: false,
+          isSearchFallback: true,
+          pkgMatch: true,
           theme: 'sky',
-          note: priceEst.hshopNote || (priceEst.hshopAvailable === false ? 'HShop chủ yếu bán module, không bán IC logic rời (bỏ qua)' : '')
+          note: 'Chưa quét trực tuyến'
         },
         caka: {
           name: 'Linh kiện Caka',
           shortName: 'Caka.vn',
           url: `https://caka.vn/search?query=${encodedQ}`,
-          price: priceEst.caka,
-          available: priceEst.cakaAvailable !== false,
+          price: null,
+          priceNum: null,
+          available: true,
+          verified: false,
+          isSearchFallback: true,
           pkgMatch: true,
           theme: 'emerald',
-          badgeText: isDip ? 'Đúng chân cắm DIP' : (isSmd ? 'Đúng chân dán SMD' : 'Chuẩn linh kiện')
+          note: 'Chưa quét trực tuyến'
         },
         shopee: {
           name: 'Shopee (Đa dạng shop)',
           shortName: 'Shopee',
           url: `https://shopee.vn/search?keyword=${encodedQ}`,
-          price: priceEst.shopee,
+          price: null,
+          priceNum: null,
           available: true,
+          verified: false,
+          isSearchFallback: true,
           pkgMatch: true,
           theme: 'rose',
-          badgeText: 'Nhiều shop rẻ & mã Freeship'
+          note: 'Mở tìm kiếm Shopee'
         }
       };
     }
 
+    function getNormalizedScraperBaseUrl() {
+      const raw = typeof pinoutServerUrl !== 'undefined' ? String(pinoutServerUrl || '').trim() : '';
+      return raw.replace(/\/+$/, '');
+    }
+
     async function fetchShopLinksForPart(name, pkg = '') {
       if (!name) return null;
-      let shopData = null;
-
-      if (pinoutServerUrl) {
+      const baseUrl = getNormalizedScraperBaseUrl();
+      if (baseUrl) {
         try {
-          const res = await fetch(`${pinoutServerUrl}/api/shops?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(3000) });
+          const res = await fetch(
+            `${baseUrl}/api/shops?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`,
+            { signal: AbortSignal.timeout(15000) }
+          );
           if (res.ok) {
             const data = await res.json();
             if (data && (data.tuyetnga || data.hshop || data.caka || data.shopee)) {
-              shopData = data;
+              return { ...data, isLive: data.isLive !== false };
             }
           }
-        } catch(e) {}
+        } catch (e) {}
       }
+      return null;
+    }
 
-      if (!shopData) {
-        shopData = generateShopLinksForPart(name, pkg);
+    async function fetchDirectShopUrlPrice(targetUrl, pkg = '') {
+      const baseUrl = getNormalizedScraperBaseUrl();
+      if (!baseUrl) {
+        return { ok: false, message: 'Chưa cấu hình Server/Cloudflare Worker cào dữ liệu ở Cài đặt -> 2. Server & ĐT' };
       }
+      const res = await fetch(
+        `${baseUrl}/api/shop-price?url=${encodeURIComponent(targetUrl)}&pkg=${encodeURIComponent(pkg)}`,
+        { signal: AbortSignal.timeout(12000) }
+      );
+      return await res.json();
+    }
 
-      return shopData;
+    function shortUrlDisplay(u = '') {
+      try {
+        const parsed = new URL(u);
+        return (parsed.hostname.replace(/^www\./, '') + parsed.pathname).slice(0, 56);
+      } catch (_) {
+        return String(u || '').slice(0, 56);
+      }
+    }
+
+    function escapeHtmlAttr(str = '') {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function onPartBuyUrlInput() {
+      const val = document.getElementById('partBuyUrl')?.value?.trim() || '';
+      if (!val || (window._pendingCustomBuyMeta && window._pendingCustomBuyMeta.url !== val)) {
+        window._pendingCustomBuyMeta = null;
+        renderPartBuyPricePreview(null);
+      }
+    }
+
+    function renderPartBuyPricePreview(meta, errorMsg = '') {
+      const box = document.getElementById('partBuyPricePreview');
+      if (!box) return;
+      if (errorMsg) {
+        box.className = 'mt-1.5 text-[11px] rounded-lg px-2.5 py-1.5 border bg-rose-950/30 border-rose-500/35 text-rose-300';
+        box.innerText = errorMsg;
+        box.classList.remove('hidden');
+        return;
+      }
+      if (!meta || !meta.price) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+      }
+      box.className = 'mt-1.5 text-[11px] rounded-lg px-2.5 py-1.5 border bg-emerald-950/35 border-emerald-500/40 text-emerald-200 flex items-center justify-between gap-2';
+      box.innerHTML = `
+        <div class="min-w-0 truncate">
+          <span class="text-emerald-400 font-semibold">${escapeHtmlAttr(meta.shopName || 'Shop')}:</span>
+          <span class="text-slate-200">${escapeHtmlAttr(meta.title || 'Sản phẩm')}</span>
+          ${meta.variantTitle ? `<span class="text-amber-300 font-mono">(${escapeHtmlAttr(meta.variantTitle)})</span>` : ''}
+        </div>
+        <span class="font-mono font-bold text-emerald-300 shrink-0">${escapeHtmlAttr(meta.price)}</span>
+      `;
+      box.classList.remove('hidden');
+    }
+
+    async function fetchPriceFromBuyUrlInput() {
+      const urlInput = document.getElementById('partBuyUrl');
+      const targetUrl = urlInput?.value?.trim() || '';
+      const pkg = document.getElementById('partPackage')?.value?.trim() || '';
+      const btn = document.getElementById('btnFetchBuyUrlPrice');
+      if (!targetUrl) {
+        return renderPartBuyPricePreview(null, 'Hãy dán link sản phẩm cụ thể vào ô dưới trước nhé!');
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i> Đang đọc...';
+        lucide.createIcons();
+      }
+      try {
+        const data = await fetchDirectShopUrlPrice(targetUrl, pkg);
+        if (data && data.ok && data.price) {
+          const meta = {
+            url: data.url || targetUrl,
+            title: data.title || '',
+            variantTitle: data.variantTitle || '',
+            price: data.price,
+            priceNum: data.priceNum,
+            shopName: data.shopName || '',
+            inStock: data.inStock !== false,
+            verified: true,
+            fetchedAt: new Date().toISOString(),
+          };
+          window._pendingCustomBuyMeta = meta;
+          if (data.url && urlInput) urlInput.value = data.url;
+          renderPartBuyPricePreview(meta);
+        } else {
+          window._pendingCustomBuyMeta = null;
+          renderPartBuyPricePreview(null, data?.message || 'Không đọc được giá từ link này.');
+        }
+      } catch (e) {
+        window._pendingCustomBuyMeta = null;
+        renderPartBuyPricePreview(null, 'Lỗi kết nối Server / Cloudflare Worker khi đọc giá.');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i data-lucide="tag" class="w-3 h-3"></i> Lấy giá từ link';
+          lucide.createIcons();
+        }
+      }
     }
 
     let currentBuyModalPartId = null;
+
+    function renderBuyModalPrimaryLink(p) {
+      const box = document.getElementById('buyModalPrimaryLinkBox');
+      if (!box) return;
+      if (!p || !p.buyUrl || isSearchFallbackUrl(p.buyUrl)) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+      }
+
+      let matchedPrice = '';
+      let matchedTitle = '';
+      if (p.customBuyMeta && p.customBuyMeta.url === p.buyUrl && p.customBuyMeta.price) {
+        matchedPrice = p.customBuyMeta.price;
+        matchedTitle = p.customBuyMeta.title || '';
+      } else if (p.buyShops) {
+        for (const k of ['tuyetnga', 'hshop', 'caka']) {
+          const item = p.buyShops[k];
+          if (item && item.url === p.buyUrl) {
+            matchedPrice = item.price || '';
+            matchedTitle = item.title || '';
+            break;
+          }
+        }
+      }
+
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span class="text-emerald-400 font-bold flex items-center gap-1.5">
+            <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Link đặt mua chính đã chọn
+          </span>
+          <div class="flex items-center gap-2">
+            ${matchedPrice ? `<span class="font-mono font-bold text-emerald-300 text-sm">${escapeHtmlAttr(matchedPrice)}</span>` : '<span class="text-slate-400 text-[11px]">Chưa lấy giá</span>'}
+            <button type="button" id="btnRefreshPrimaryBuyPrice" onclick="refreshPrimaryBuyUrlPrice('${p.id}')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 text-[11px] flex items-center gap-1 transition">
+              <i data-lucide="refresh-cw" class="w-3 h-3"></i> Cập nhật giá
+            </button>
+          </div>
+        </div>
+        ${matchedTitle ? `<p class="text-slate-200 text-xs truncate">${escapeHtmlAttr(matchedTitle)}</p>` : ''}
+        <a href="${escapeHtmlAttr(p.buyUrl)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-mono text-[11px] truncate flex items-center gap-1">
+          <span>${escapeHtmlAttr(shortUrlDisplay(p.buyUrl))}</span>
+          <i data-lucide="external-link" class="w-3 h-3 shrink-0"></i>
+        </a>
+      `;
+    }
 
     function openBuyModal(partId) {
       const p = parts.find(x => x.id === partId);
@@ -487,30 +546,118 @@
 
       const pkgNotice = document.getElementById('buyModalPkgNotice');
       if (p.package) {
-        pkgNotice.innerHTML = `<i data-lucide="check-check" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Ưu tiên đúng kiểu chân <b>${p.package}</b></span>`;
+        pkgNotice.innerHTML = `<i data-lucide="check-check" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Ưu tiên đúng kiểu chân <b>${escapeHtmlAttr(p.package)}</b></span>`;
       } else {
         pkgNotice.innerHTML = `<i data-lucide="alert-circle" class="w-3.5 h-3.5 text-amber-400"></i> <span>Chưa chọn kiểu chân (mặc định tìm cả DIP/SMD)</span>`;
       }
 
-      if (!p.buyShops || Object.keys(p.buyShops).length === 0) {
+      if (!p.buyShops || !p.buyShops.tuyetnga) {
         p.buyShops = generateShopLinksForPart(p.name, p.package || '');
-        p.minPrice = getMinPriceString(p.buyShops);
-        if (!p.buyUrl) {
-          p.buyUrl = p.buyShops.tuyetnga?.available ? p.buyShops.tuyetnga.url : (p.buyShops.caka?.available ? p.buyShops.caka.url : p.buyShops.shopee?.url);
-        }
-        saveData();
       }
 
-      renderBuyModalShops(p.buyShops, p.package || '');
+      renderBuyModalPrimaryLink(p);
+      renderBuyModalShops(p.buyShops, p.package || '', p);
       document.getElementById('buyModal').classList.remove('hidden');
       lucide.createIcons();
+
+      if (!isBuyShopsLiveVerified(p.buyShops) && getNormalizedScraperBaseUrl()) {
+        refreshBuyModalOnline(true);
+      }
     }
 
     function closeBuyModal() {
       document.getElementById('buyModal').classList.add('hidden');
+      if (currentBuyModalPartId && String(currentBuyModalPartId).startsWith('__ext_')) {
+        parts = parts.filter(x => x.id !== currentBuyModalPartId);
+      }
+      currentBuyModalPartId = null;
     }
 
-    function renderBuyModalShops(shops, pkg = '') {
+    function selectShopAsPrimaryBuyUrl(shopKey) {
+      if (!currentBuyModalPartId) return;
+      const p = parts.find(x => x.id === currentBuyModalPartId);
+      const item = p?.buyShops?.[shopKey];
+      if (!p || !item || !item.url) return;
+
+      p.buyUrl = item.url;
+      p.customBuyMeta = {
+        url: item.url,
+        title: item.title || '',
+        variantTitle: item.variantTitle || '',
+        price: item.price || '',
+        priceNum: item.priceNum || parsePriceToNum(item.price),
+        shopName: item.name || shopKey,
+        inStock: item.inStock !== false,
+        verified: !!item.verified,
+        fetchedAt: new Date().toISOString(),
+      };
+      p.minPrice = getMinPriceString(p.buyShops, p.customBuyMeta);
+
+      if (!String(p.id).startsWith('__')) {
+        saveData();
+        renderParts();
+      }
+      // Dong bo vao form Add/Edit neu dang mo
+      const formUrlInput = document.getElementById('partBuyUrl');
+      const partModalEl = document.getElementById('partModal');
+      if (formUrlInput && partModalEl && !partModalEl.classList.contains('hidden')) {
+        formUrlInput.value = item.url;
+        window._pendingCustomBuyMeta = p.customBuyMeta;
+        renderPartBuyPricePreview(p.customBuyMeta);
+      }
+
+      renderBuyModalPrimaryLink(p);
+      renderBuyModalShops(p.buyShops, p.package || '', p);
+      lucide.createIcons();
+    }
+
+    async function refreshPrimaryBuyUrlPrice(partId) {
+      const p = parts.find(x => x.id === partId);
+      if (!p || !p.buyUrl) return;
+      const btn = document.getElementById('btnRefreshPrimaryBuyPrice');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i> Đang đọc...';
+        lucide.createIcons();
+      }
+      try {
+        const data = await fetchDirectShopUrlPrice(p.buyUrl, p.package || '');
+        if (data && data.ok && data.price) {
+          p.customBuyMeta = {
+            url: data.url || p.buyUrl,
+            title: data.title || '',
+            variantTitle: data.variantTitle || '',
+            price: data.price,
+            priceNum: data.priceNum,
+            shopName: data.shopName || '',
+            inStock: data.inStock !== false,
+            verified: true,
+            fetchedAt: new Date().toISOString(),
+          };
+          p.buyUrl = p.customBuyMeta.url;
+          p.minPrice = getMinPriceString(p.buyShops, p.customBuyMeta);
+          if (!String(p.id).startsWith('__')) {
+            saveData();
+            renderParts();
+          }
+          renderBuyModalPrimaryLink(p);
+          lucide.createIcons();
+        } else {
+          alert(data?.message || 'Không lấy được giá trực tiếp từ link này.');
+        }
+      } catch (e) {
+        alert('Lỗi kết nối Server / Cloudflare Worker.');
+      } finally {
+        const newBtn = document.getElementById('btnRefreshPrimaryBuyPrice');
+        if (newBtn) {
+          newBtn.disabled = false;
+          newBtn.innerHTML = '<i data-lucide="refresh-cw" class="w-3 h-3"></i> Cập nhật giá';
+          lucide.createIcons();
+        }
+      }
+    }
+
+    function renderBuyModalShops(shops, pkg = '', partObj = null) {
       const listEl = document.getElementById('buyModalShopsList');
       if (!listEl || !shops) return;
 
@@ -545,48 +692,80 @@
         }
       ];
 
+      const isLiveMode = isBuyShopsLiveVerified(shops);
+
       listEl.innerHTML = shopConfigs.map(cfg => {
         const item = shops[cfg.key];
         if (!item) return '';
 
-        const isAvailable = item.available !== false;
-        const priceDisplay = item.price ? `<span class="text-emerald-400 font-bold font-mono text-sm">${item.price}</span>` : '<span class="text-slate-500 text-xs">Chưa rõ giá</span>';
-        
+        const isVerified = item.verified === true;
+        const isPrimary = !!(partObj && partObj.buyUrl && item.url && partObj.buyUrl === item.url && !isSearchFallbackUrl(item.url));
+        const inStock = item.inStock !== false;
+
         let statusBadge = '';
-        if (isAvailable) {
-          statusBadge = `<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Có hàng ${pkg ? `(${pkg})` : ''}
+        if (cfg.key === 'shopee') {
+          statusBadge = `<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 font-medium">Tìm theo từ khóa</span>`;
+        } else if (isVerified) {
+          const stockText = inStock ? 'Còn hàng' : 'Tạm hết hàng';
+          const stockColor = inStock ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+          statusBadge = `<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full ${stockColor} border font-medium">
+            <span class="w-1.5 h-1.5 rounded-full ${inStock ? 'bg-emerald-400' : 'bg-amber-400'}"></span> Link SP thật • ${stockText}
+          </span>`;
+          if (!item.pkgMatch && pkg) {
+            statusBadge += ` <span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">Lưu ý kiểu chân</span>`;
+          }
+        } else if (isLiveMode) {
+          statusBadge = `<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-medium">
+            ${escapeHtmlAttr(item.note || 'Không tìm thấy SP khớp')}
           </span>`;
         } else {
-          statusBadge = `<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-medium">
-            <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> ${item.note || 'Không có sẵn loại này'}
+          statusBadge = `<span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 border border-amber-500/30 font-medium">
+            Chưa quét trực tuyến
           </span>`;
         }
 
+        const priceLabel = isVerified ? 'Giá tại shop:' : 'Giá trực tiếp:';
+        const priceDisplay = isVerified && item.price
+          ? `<span class="text-emerald-400 font-bold font-mono text-sm">${escapeHtmlAttr(item.price)}</span>`
+          : (cfg.key === 'shopee'
+              ? '<span class="text-slate-400 text-xs">Xem trên Shopee</span>'
+              : (isLiveMode
+                  ? '<span class="text-slate-500 font-mono text-xs">—</span>'
+                  : '<span class="text-slate-500 text-xs">Chưa quét</span>'));
+
+        const openBtnLabel = isVerified ? 'Mở trang SP' : (cfg.key === 'shopee' ? 'Tìm Shopee' : 'Tìm thủ công');
+        const openBtnClass = isVerified ? cfg.btnClass : 'bg-slate-700 hover:bg-slate-600 text-slate-200';
+
         return `
-        <div class="bg-slate-800/80 border ${isAvailable ? 'border-slate-700/80 hover:border-slate-600' : 'border-slate-800 opacity-75'} rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition">
-          <div class="flex items-start gap-2.5">
+        <div class="bg-slate-800/80 border ${isPrimary ? 'border-emerald-500/70 ring-1 ring-emerald-500/30' : (isVerified ? 'border-slate-700/80 hover:border-slate-600' : 'border-slate-800 opacity-85')} rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition">
+          <div class="flex items-start gap-2.5 min-w-0">
             <div class="w-9 h-9 rounded-lg ${cfg.iconColor} border flex items-center justify-center shrink-0 mt-0.5">
               <i data-lucide="store" class="w-4 h-4"></i>
             </div>
-            <div>
-              <div class="flex items-center gap-2 flex-wrap">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
                 <h4 class="font-bold text-white text-sm">${cfg.title}</h4>
                 ${statusBadge}
               </div>
-              <p class="text-xs text-slate-400 mt-0.5">${cfg.subtitle}</p>
-              ${item.title && item.title !== cfg.title ? `<p class="text-[11px] text-slate-300 italic truncate max-w-xs mt-0.5">"${item.title}"</p>` : ''}
+              ${isVerified
+                ? `<p class="text-xs text-slate-200 font-medium truncate max-w-xs mt-0.5" title="${escapeHtmlAttr(item.title)}">${escapeHtmlAttr(item.title)}${item.variantTitle ? ` <span class="text-amber-300 font-mono text-[11px]">[${escapeHtmlAttr(item.variantTitle)}]</span>` : ''}</p>
+                   <p class="text-[10px] text-sky-400/90 font-mono truncate max-w-xs">${escapeHtmlAttr(shortUrlDisplay(item.url))}</p>`
+                : `<p class="text-xs text-slate-400 mt-0.5">${cfg.subtitle}</p>`}
             </div>
           </div>
 
-          <div class="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-700/60">
-            <div class="text-right">
-              <span class="text-[10px] text-slate-400 block">Giá tham khảo:</span>
+          <div class="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-700/60">
+            <div class="text-right mr-1">
+              <span class="text-[10px] text-slate-400 block">${priceLabel}</span>
               ${priceDisplay}
             </div>
-            <a href="${item.url}" target="_blank" rel="noopener noreferrer"
-               class="px-3.5 py-2 rounded-lg ${cfg.btnClass} font-semibold text-xs transition flex items-center gap-1.5 shadow-md">
-              <span>Xem Shop</span>
+            ${isVerified ? `
+            <button type="button" onclick="selectShopAsPrimaryBuyUrl('${cfg.key}')" class="px-2.5 py-2 rounded-lg text-[11px] font-medium transition border ${isPrimary ? 'bg-emerald-600/25 border-emerald-500/60 text-emerald-300' : 'bg-slate-900 hover:bg-slate-700 border-slate-600 text-slate-200'}" title="Lưu link & giá này làm link đặt mua chính">
+              ${isPrimary ? '✓ Link chính' : 'Chọn link'}
+            </button>` : ''}
+            <a href="${escapeHtmlAttr(item.url)}" target="_blank" rel="noopener noreferrer"
+               class="px-3 py-2 rounded-lg ${openBtnClass} font-semibold text-xs transition flex items-center gap-1.5 shadow-md">
+              <span>${openBtnLabel}</span>
               <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
             </a>
           </div>
@@ -597,36 +776,50 @@
       lucide.createIcons();
     }
 
-    async function refreshBuyModalOnline() {
+    async function refreshBuyModalOnline(isAuto = false) {
       if (!currentBuyModalPartId) return;
       const p = parts.find(x => x.id === currentBuyModalPartId);
       if (!p) return;
 
       const btn = document.getElementById('btnRefreshBuyModal');
-      btn.innerHTML = '<i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i> Đang quét online...';
-      btn.disabled = true;
-      lucide.createIcons();
+      if (btn) {
+        btn.innerHTML = '<i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i> Đang lấy link &amp; giá thật...';
+        btn.disabled = true;
+        lucide.createIcons();
+      }
 
       try {
         const liveShops = await fetchShopLinksForPart(p.name, p.package || '');
-        if (liveShops) {
+        if (liveShops && liveShops.isLive) {
           p.buyShops = liveShops;
-          p.minPrice = getMinPriceString(liveShops);
-          saveData();
-          renderBuyModalShops(p.buyShops, p.package || '');
-          renderParts();
+          const bestUrl = getCheapestVerifiedShopUrl(liveShops);
+          if ((!p.buyUrl || isSearchFallbackUrl(p.buyUrl)) && bestUrl) {
+            p.buyUrl = bestUrl;
+          }
+          p.minPrice = getMinPriceString(liveShops, p.customBuyMeta || null);
+          if (!String(p.id).startsWith('__')) {
+            saveData();
+            renderParts();
+          }
+          renderBuyModalPrimaryLink(p);
+          renderBuyModalShops(p.buyShops, p.package || '', p);
+        } else if (!isAuto) {
+          alert('Chưa kết nối được Server/Cloudflare Worker để cào link & giá trực tiếp. Hãy kiểm tra mục 2. Server & ĐT!');
         }
-      } catch(e) {
+      } catch (e) {
       } finally {
-        btn.innerHTML = '<i data-lucide="refresh-cw" class="w-3 h-3"></i> Quét lại giá';
-        btn.disabled = false;
-        lucide.createIcons();
+        if (btn) {
+          btn.innerHTML = '<i data-lucide="refresh-cw" class="w-3 h-3"></i> Quét lại giá';
+          btn.disabled = false;
+          lucide.createIcons();
+        }
       }
     }
 
     function previewCurrentFormBuyShops() {
       const name = document.getElementById('partName').value.trim();
       const pkg = document.getElementById('partPackage').value.trim();
+      const currentBuyUrl = document.getElementById('partBuyUrl')?.value?.trim() || '';
       if (!name) {
         return alert('Vui lòng nhập Tên / Mã linh kiện trước đã bạn ơi!');
       }
@@ -638,6 +831,8 @@
         desc: document.getElementById('partDesc').value.trim() || 'Linh kiện đang nhập',
         qty: document.getElementById('partQty').value || 5,
         inUse: document.getElementById('partInUse').value || 0,
+        buyUrl: currentBuyUrl,
+        customBuyMeta: window._pendingCustomBuyMeta || null,
         buyShops: generateShopLinksForPart(name, pkg)
       };
 
@@ -647,8 +842,6 @@
 
       openBuyModal('__temp_form__');
     }
-
-
 
     function openBuyModalForExternal(chipName) {
       const tempId = '__ext_buy_' + Date.now();

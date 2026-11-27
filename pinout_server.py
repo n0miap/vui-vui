@@ -24,6 +24,8 @@ import time
 import queue
 import glob
 import tempfile
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw
 import requests
@@ -1113,194 +1115,598 @@ def api_ai_overview():
         err_body = getattr(e, 'read', lambda: b'')().decode('utf-8', errors='ignore')
         return jsonify({'ok': False, 'message': err_body or str(e)}), 500
 
-# ================= 3. TIM KIEM SAN PHAM & GIA 4 SHOP (TUYET NGA, HSHOP, CAKA, SHOPEE) =================
-def search_shop_products(name, pkg=''):
-    results = {}
-    clean_pkg = (pkg or '').strip()
-    query_exact = f"{name} {clean_pkg}".strip() if clean_pkg else name.strip()
-    
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
-    }
-    
-    req_pkg_type = 'dip' if re.search(r'\bdip\b', clean_pkg, re.I) else ('smd' if re.search(r'\b(smd|sop|soic|qfp)\b', clean_pkg, re.I) else None)
-    
-    # 1. DIEN TU TUYET NGA
-    tn_search_url = f"https://dientutuyetnga.com/tim-kiem?q={urllib.parse.quote(query_exact)}"
+# ================= 3. TIM KIEM SAN PHAM & GIA CHINH XAC 4 SHOP (TUYET NGA, HSHOP, CAKA, SHOPEE) =================
+_MODULE_HINT_RE = re.compile(
+    r'\b(module|board|kit|mach|esp32|esp8266|arduino|nano|uno|stm32|rp2040|sensor|oled|lcd|relay|dht|bme|bmp|mpu|hc-sr|ssd1306|ds18b20)\b',
+    re.I,
+)
+_SHOP_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+}
+
+
+def _clean_html_text(s=''):
+    if not s:
+        return ''
+    txt = html.unescape(re.sub(r'<[^>]+>', ' ', str(s)))
+    return re.sub(r'\s+', ' ', txt).strip()
+
+
+def _strip_accents(s=''):
+    s = str(s or '').replace('đ', 'd').replace('Đ', 'D')
+    return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')
+
+
+def _parse_vnd_number(raw):
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        n = int(round(raw))
+        return n if n > 0 else None
+    s = str(raw).strip()
+    if not s:
+        return None
+    m_dec = re.match(r'^(\d+)[.,](\d{1,2})$', s)
+    if m_dec and int(m_dec.group(2)) == 0:
+        n = int(m_dec.group(1))
+        return n if n > 0 else None
+    m = re.search(r'(\d{1,3}(?:[.,]\d{3})+|\d{3,})', s)
+    if not m:
+        return None
+    digits = re.sub(r'[.,]', '', m.group(1))
     try:
-        req = urllib.request.Request(tn_search_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            html_text = resp.read().decode('utf-8', errors='ignore')
-            
-        pro_links = re.findall(r'<a[^>]+href="(/[^"]*)"[^>]*title="([^"]+)"', html_text) or \
-                    re.findall(r'<h[34][^>]*>\s*<a[^>]+href="(/[^"]*)"[^>]*>([^<]+)</a>', html_text)
-        prices = re.findall(r'(\d{1,3}(?:\.\d{3})+)\s*[₫đĐ]', html_text)
-        
-        found_item = None
-        for idx, (p_url, p_title) in enumerate(pro_links):
-            p_title_clean = p_title.strip()
-            if not p_url.startswith('http'):
-                p_url = 'https://dientutuyetnga.com' + p_url
-            
-            if name.lower() in p_title_clean.lower() or name.replace('-', '').lower() in p_title_clean.replace('-', '').lower():
-                pkg_match = True
-                if req_pkg_type == 'dip' and re.search(r'\b(sop|smd|soic)\b', p_title_clean, re.I):
-                    pkg_match = False
-                elif req_pkg_type == 'smd' and re.search(r'\bdip\b', p_title_clean, re.I):
-                    pkg_match = False
-                    
-                p_price = prices[idx] + '₫' if idx < len(prices) else None
-                found_item = {
-                    'name': 'Điện tử Tuyết Nga',
-                    'title': p_title_clean,
-                    'url': p_url,
-                    'price': p_price,
-                    'available': True,
-                    'pkgMatch': pkg_match
-                }
-                if pkg_match:
-                    break
-                    
-        if found_item and (found_item['pkgMatch'] or not req_pkg_type):
-            results['tuyetnga'] = found_item
-        else:
-            results['tuyetnga'] = {
-                'name': 'Điện tử Tuyết Nga',
-                'url': tn_search_url,
-                'price': None,
-                'available': False,
-                'pkgMatch': False
-            }
+        n = int(digits)
+        return n if n > 0 else None
     except Exception:
-        results['tuyetnga'] = {
-            'name': 'Điện tử Tuyết Nga',
-            'url': tn_search_url,
+        return None
+
+
+def _format_vnd(num):
+    n = _parse_vnd_number(num)
+    if not n:
+        return None
+    return f"{n:,}".replace(',', '.') + '₫'
+
+
+def _is_private_or_local_host(hostname=''):
+    h = str(hostname or '').lower().strip('[]')
+    if not h or h == 'localhost' or h.endswith('.local') or h.endswith('.internal'):
+        return True
+    if re.match(r'^(127\.|10\.|192\.168\.|0\.)', h):
+        return True
+    m172 = re.match(r'^172\.(\d+)\.', h)
+    if m172 and 16 <= int(m172.group(1)) <= 31:
+        return True
+    if h == '::1' or h.startswith(('fe80:', 'fc', 'fd')):
+        return True
+    return False
+
+
+def _get_friendly_shop_name(hostname=''):
+    h = str(hostname or '').lower().lstrip('www.')
+    if 'dientutuyetnga.com' in h:
+        return 'Điện tử Tuyết Nga'
+    if 'hshop.vn' in h:
+        return 'HShop.vn'
+    if 'caka.vn' in h:
+        return 'Linh kiện Caka'
+    if 'nshopvn.com' in h:
+        return 'NShop'
+    if 'thegioiic.com' in h:
+        return 'TheGioiIC'
+    if 'banlinhkien.com' in h:
+        return 'Bán Linh Kiện'
+    if 'shopee.vn' in h:
+        return 'Shopee'
+    return h or 'Shop ngoài'
+
+
+def _parse_tuyetnga_cards(html_text):
+    blocks = re.split(r'<div[^>]+class="[^"]*product-item[^"]*"', html_text, flags=re.I)[1:]
+    cards = []
+    seen = set()
+    for raw in blocks:
+        chunk = raw[:3500]
+        m_link = (
+            re.search(
+                r'<div[^>]+class="[^"]*ProductDetails[^"]*"[^>]*>[\s\S]*?<a[^>]+href=[\'"](/products/[^\'"]+)[\'"][^>]*>([\s\S]*?)</a>',
+                chunk,
+                re.I,
+            )
+            or re.search(
+                r'<a[^>]+href=[\'"](/products/[^\'"]+)[\'"][^>]*>[\s\S]*?(?:title|alt)=[\'"]([^\'"]+)[\'"]',
+                chunk,
+                re.I,
+            )
+        )
+        if not m_link:
+            continue
+        rel_url = m_link.group(1).split('#')[0].split('?')[0].strip()
+        title = _clean_html_text(m_link.group(2))
+        if not rel_url or not title or rel_url in seen:
+            continue
+        seen.add(rel_url)
+
+        m_price = (
+            re.search(r'<div[^>]+class="[^"]*special-price[^"]*"[^>]*>([\s\S]*?)</div>', chunk, re.I)
+            or re.search(r'<div[^>]+class="[^"]*ProductPrice[^"]*"[^>]*>([\s\S]*?)</div>', chunk, re.I)
+        )
+        price_num = _parse_vnd_number(_clean_html_text(m_price.group(1))) if m_price else None
+        cards.append({
+            'url': f"https://dientutuyetnga.com{rel_url}",
+            'slug': rel_url,
+            'title': title,
+            'priceNum': price_num,
+            'price': _format_vnd(price_num),
+        })
+    return cards
+
+
+def _parse_sapo_cards(html_text, base_url):
+    blocks = re.split(r'<div[^>]+class="[^"]*product-info[^"]*"', html_text, flags=re.I)[1:]
+    cards = []
+    seen = set()
+    for raw in blocks:
+        chunk = raw[:1600]
+        m_name = re.search(
+            r'<h3[^>]*class="[^"]*product-name[^"]*"[^>]*>[\s\S]*?<a[^>]+href=[\'"](/[^\'"]+)[\'"][^>]*?(?:title=[\'"]([^\'"]*)[\'"])?[^>]*>([\s\S]*?)</a>',
+            chunk,
+            re.I,
+        )
+        if not m_name:
+            continue
+        rel_url = m_name.group(1).split('#')[0].split('?')[0].strip()
+        if not rel_url or rel_url.startswith('/search') or rel_url in seen:
+            continue
+        seen.add(rel_url)
+
+        title = _clean_html_text(m_name.group(2) or m_name.group(3))
+        if not title:
+            continue
+
+        m_pbox = re.search(r'<div[^>]*class="[^"]*price-box[^"]*"[^>]*>([\s\S]*?)</div>', chunk, re.I)
+        price_box = m_pbox.group(1) if m_pbox else ''
+        price_box = re.sub(r'<span[^>]*compare-price[^>]*>[\s\S]*?</span>', ' ', price_box, flags=re.I)
+        price_num = _parse_vnd_number(_clean_html_text(price_box))
+        cards.append({
+            'url': f"{base_url}{rel_url}",
+            'slug': rel_url,
+            'title': title,
+            'priceNum': price_num,
+            'price': _format_vnd(price_num),
+        })
+    return cards
+
+
+def _build_part_aliases(name):
+    raw = str(name or '').strip()
+    compact = re.sub(r'[^A-Z0-9]', '', raw.upper())
+    aliases = [raw]
+    stripped = re.sub(r'^(SN|MC|HD|DM|TC|HCF|HEF|CD)(?=74|40|45)', '', compact)
+    if stripped and stripped != compact:
+        aliases.append(stripped)
+    return aliases
+
+
+def _score_product_candidate(title, slug, name, clean_pkg='', req_pkg_type=None):
+    title_norm = _strip_accents(title).lower()
+    slug_norm = str(slug or '').lower()
+    combined = f"{title_norm} {slug_norm.replace('-', ' ').replace('/', ' ')}"
+
+    code_match_score = 0
+    for idx, alias in enumerate(_build_part_aliases(name)):
+        token = _strip_accents(alias).lower().strip()
+        compact = re.sub(r'[^a-z0-9]', '', token)
+        if not token or not compact:
+            continue
+        if re.search(rf'(?:^|[^a-z0-9]){re.escape(token)}(?:$|[^a-z0-9])', title_norm, re.I):
+            code_match_score = max(code_match_score, 120 if idx == 0 else 100)
+        elif compact in re.sub(r'[^a-z0-9]', '', title_norm):
+            code_match_score = max(code_match_score, 90 if idx == 0 else 75)
+        elif compact in re.sub(r'[^a-z0-9]', '', combined):
+            code_match_score = max(code_match_score, 60)
+
+    if code_match_score == 0:
+        return False, -999, False
+
+    score = float(code_match_score)
+    user_wants_module = bool(_MODULE_HINT_RE.search(f"{name} {clean_pkg}"))
+    is_title_module = bool(re.search(r'\b(mach|module|board|kit|bo mach|socket|de cam|test|shield)\b', title_norm, re.I))
+
+    if not user_wants_module:
+        if is_title_module:
+            score -= 85
+        if re.search(r'\bic\b|\bchip\b', title_norm, re.I):
+            score += 35
+    else:
+        if is_title_module:
+            score += 20
+        if re.search(r'\b(shield|de ket noi|de cam|vo|hop|cap|pinout|adapter)\b', title_norm, re.I) and not re.search(r'\b(shield|adapter)\b', name, re.I):
+            score -= 35
+
+    pkg_match = True
+    has_dip = bool(re.search(r'\b(dip|pdip|cdip|cam)\b|dip\d+', title_norm, re.I))
+    has_smd = bool(re.search(r'\b(smd|sop|soic|tssop|ssop|qfp|lqfp|qfn|dan)\b|sop\d+', title_norm, re.I))
+    if req_pkg_type == 'dip':
+        if has_dip:
+            score += 40
+        if has_smd and not has_dip:
+            score -= 50
+            pkg_match = False
+    elif req_pkg_type == 'smd':
+        if has_smd:
+            score += 40
+        if has_dip and not has_smd:
+            score -= 50
+            pkg_match = False
+
+    score -= min(len(title), 100) * 0.15
+    return True, score, pkg_match
+
+
+def _pick_best_variant(variants, req_pkg_type):
+    if not isinstance(variants, list) or not variants:
+        return None
+    best = None
+    best_score = -999
+    for v in variants:
+        if not isinstance(v, dict):
+            continue
+        v_title = _strip_accents(v.get('title') or '').lower()
+        s = 0
+        if v.get('available') is True:
+            s += 20
+        if req_pkg_type == 'dip':
+            if re.search(r'\b(dip|cam)\b|dip\d+', v_title, re.I):
+                s += 50
+            if re.search(r'\b(smd|sop|soic|dan)\b|sop\d+', v_title, re.I):
+                s -= 40
+        elif req_pkg_type == 'smd':
+            if re.search(r'\b(smd|sop|soic|dan)\b|sop\d+', v_title, re.I):
+                s += 50
+            if re.search(r'\b(dip|cam)\b|dip\d+', v_title, re.I):
+                s -= 40
+        if s > best_score:
+            best_score = s
+            best = v
+    return best or variants[0]
+
+
+def _extract_from_product_json(json_obj, req_pkg_type):
+    if not isinstance(json_obj, dict):
+        return None
+    if json_obj.get('name') or isinstance(json_obj.get('variants'), list):
+        variants = json_obj.get('variants') if isinstance(json_obj.get('variants'), list) else []
+        chosen = _pick_best_variant(variants, req_pkg_type)
+        price_num = _parse_vnd_number(
+            (chosen or {}).get('price') if chosen else (json_obj.get('price') or json_obj.get('price_min'))
+        )
+        v_title = (chosen or {}).get('title') or ''
+        variant_title = _clean_html_text(v_title) if v_title and v_title != 'Default Title' else ''
+        return {
+            'title': _clean_html_text(json_obj.get('name') or json_obj.get('title') or ''),
+            'variantTitle': variant_title,
+            'priceNum': price_num,
+            'price': _format_vnd(price_num),
+            'inStock': (chosen.get('available') is not False) if chosen else (json_obj.get('available') is not False),
+        }
+    haravan = json_obj.get('product')
+    if isinstance(haravan, dict):
+        variants = haravan.get('variants') if isinstance(haravan.get('variants'), list) else []
+        chosen = _pick_best_variant(variants, req_pkg_type)
+        price_num = _parse_vnd_number((chosen or {}).get('price') if chosen else haravan.get('price'))
+        any_avail = any(
+            isinstance(v, dict) and (v.get('available') is True or int(v.get('inventory_quantity') or 0) > 0)
+            for v in variants
+        )
+        v_title = (chosen or {}).get('title') or ''
+        variant_title = _clean_html_text(v_title) if v_title and v_title != 'Default Title' else ''
+        return {
+            'title': _clean_html_text(haravan.get('title') or haravan.get('name') or ''),
+            'variantTitle': variant_title,
+            'priceNum': price_num,
+            'price': _format_vnd(price_num),
+            'inStock': (chosen.get('available') is not False) if chosen else any_avail,
+        }
+    return None
+
+
+def _verify_shop_product_json(product_url, req_pkg_type):
+    clean = str(product_url or '').split('#')[0].split('?')[0].rstrip('/')
+    if not clean:
+        return None
+    try:
+        r = requests.get(
+            f"{clean}.json",
+            headers={**_SHOP_HEADERS, 'Accept': 'application/json,text/plain,*/*'},
+            timeout=4.5,
+        )
+        if not r.ok:
+            return None
+        ct = r.headers.get('content-type', '')
+        txt = r.text.strip()
+        if 'json' not in ct and not txt.startswith('{'):
+            return None
+        return _extract_from_product_json(r.json(), req_pkg_type)
+    except Exception:
+        return None
+
+
+def _scrape_structured_shop(shop_name, build_search_url, parse_cards, name, clean_pkg, req_pkg_type):
+    bare_name = str(name or '').strip()
+    is_module = bool(_MODULE_HINT_RE.search(f"{bare_name} {clean_pkg}"))
+    short_pkg = 'DIP' if req_pkg_type == 'dip' else ('SMD' if req_pkg_type == 'smd' else '')
+    fallback_url = build_search_url(f"{bare_name} {clean_pkg}".strip() if clean_pkg else bare_name)
+
+    queries = [bare_name]
+    if not is_module:
+        queries.append(f"IC {bare_name}")
+    elif short_pkg:
+        queries.append(f"{bare_name} {short_pkg}")
+
+    candidate_map = {}
+    last_fetch_ok = False
+
+    for q in queries:
+        try:
+            r = requests.get(build_search_url(q), headers=_SHOP_HEADERS, timeout=6)
+            if not r.ok:
+                continue
+            last_fetch_ok = True
+            for c in parse_cards(r.text):
+                if c['url'] not in candidate_map:
+                    valid, score, pkg_match = _score_product_candidate(
+                        c['title'], c['slug'], bare_name, clean_pkg, req_pkg_type
+                    )
+                    if valid:
+                        candidate_map[c['url']] = {**c, 'score': score, 'pkgMatch': pkg_match}
+            if candidate_map:
+                top = max(candidate_map.values(), key=lambda x: x['score'])
+                if top['score'] >= 100 and top['pkgMatch']:
+                    break
+        except Exception:
+            pass
+
+    if not candidate_map:
+        return {
+            'name': shop_name,
+            'url': fallback_url,
             'price': None,
+            'priceNum': None,
             'available': False,
-            'pkgMatch': False
+            'inStock': False,
+            'verified': False,
+            'isSearchFallback': True,
+            'pkgMatch': False,
+            'note': 'Không tìm thấy SP khớp' if last_fetch_ok else 'Không kết nối được shop',
         }
 
-    # 2. HSHOP.VN
-    hs_search_url = f"https://hshop.vn/search?q={urllib.parse.quote(query_exact)}"
-    try:
-        req = urllib.request.Request(hs_search_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            html_text = resp.read().decode('utf-8', errors='ignore')
-            
-        pro_links = re.findall(r'<a[^>]+href="(/products/[^"]*)"[^>]*>([^<]+)</a>', html_text) or \
-                    re.findall(r'<h3[^>]*>\s*<a[^>]+href="(/products/[^"]*)"[^>]*title="([^"]+)"', html_text)
-        prices = re.findall(r'(\d{1,3}(?:\.\d{3})+)\s*[₫đĐ]', html_text)
-        
-        found_item = None
-        for idx, (p_url, p_title) in enumerate(pro_links):
-            p_title_clean = p_title.strip()
-            if not p_url.startswith('http'):
-                p_url = 'https://hshop.vn' + p_url
-            if name.lower() in p_title_clean.lower() or name.replace('-', '').lower() in p_title_clean.replace('-', '').lower():
-                pkg_match = True
-                if req_pkg_type == 'dip' and re.search(r'\b(sop|smd|soic)\b', p_title_clean, re.I):
-                    pkg_match = False
-                elif req_pkg_type == 'smd' and re.search(r'\bdip\b', p_title_clean, re.I):
-                    pkg_match = False
-                    
-                p_price = prices[idx] + '₫' if idx < len(prices) else None
-                found_item = {
-                    'name': 'HShop.vn',
-                    'title': p_title_clean,
-                    'url': p_url,
-                    'price': p_price,
-                    'available': True,
-                    'pkgMatch': pkg_match
-                }
-                if pkg_match:
-                    break
-                    
-        if found_item and (found_item['pkgMatch'] or not req_pkg_type):
-            results['hshop'] = found_item
-        else:
-            results['hshop'] = {
-                'name': 'HShop.vn',
-                'url': hs_search_url,
-                'price': None,
-                'available': False,
-                'pkgMatch': False
-            }
-    except Exception:
-        results['hshop'] = {
-            'name': 'HShop.vn',
-            'url': hs_search_url,
-            'price': None,
-            'available': False,
-            'pkgMatch': False
-        }
+    best = max(candidate_map.values(), key=lambda x: x['score'])
+    final_title = best['title']
+    variant_title = ''
+    price_num = best['priceNum']
+    price = best['price']
+    in_stock = True
+    source = 'card'
 
-    # 3. LINH KIEN CAKA
-    ck_search_url = f"https://caka.vn/search?query={urllib.parse.quote(query_exact)}"
-    try:
-        req = urllib.request.Request(ck_search_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            html_text = resp.read().decode('utf-8', errors='ignore')
-            
-        pro_links = re.findall(r'<a[^>]+href="(/[^"]*)"[^>]*class="[^"]*product[^"]*"[^>]*title="([^"]+)"', html_text) or \
-                    re.findall(r'<h[234][^>]*>\s*<a[^>]+href="(/[^"]*)"[^>]*>([^<]+)</a>', html_text)
-        prices = re.findall(r'(\d{1,3}(?:\.\d{3})+)\s*[₫đĐ]', html_text)
-        
-        found_item = None
-        for idx, (p_url, p_title) in enumerate(pro_links):
-            p_title_clean = p_title.strip()
-            if not p_url.startswith('http'):
-                p_url = 'https://caka.vn' + p_url
-            if name.lower() in p_title_clean.lower() or name.replace('-', '').lower() in p_title_clean.replace('-', '').lower():
-                pkg_match = True
-                if req_pkg_type == 'dip' and re.search(r'\b(sop|smd|soic)\b', p_title_clean, re.I):
-                    pkg_match = False
-                elif req_pkg_type == 'smd' and re.search(r'\bdip\b', p_title_clean, re.I):
-                    pkg_match = False
-                    
-                p_price = prices[idx] + '₫' if idx < len(prices) else None
-                found_item = {
-                    'name': 'Linh kiện Caka',
-                    'title': p_title_clean,
-                    'url': p_url,
-                    'price': p_price,
-                    'available': True,
-                    'pkgMatch': pkg_match
-                }
-                if pkg_match:
-                    break
-                    
-        if found_item and (found_item['pkgMatch'] or not req_pkg_type):
-            results['caka'] = found_item
-        else:
-            results['caka'] = {
-                'name': 'Linh kiện Caka',
-                'url': ck_search_url,
-                'price': None,
-                'available': False,
-                'pkgMatch': False
-            }
-    except Exception:
-        results['caka'] = {
-            'name': 'Linh kiện Caka',
-            'url': ck_search_url,
-            'price': None,
-            'available': False,
-            'pkgMatch': False
-        }
+    json_info = _verify_shop_product_json(best['url'], req_pkg_type)
+    if json_info:
+        if json_info.get('title'):
+            final_title = json_info['title']
+        if json_info.get('variantTitle'):
+            variant_title = json_info['variantTitle']
+        if json_info.get('priceNum'):
+            price_num = json_info['priceNum']
+            price = json_info['price']
+        in_stock = json_info.get('inStock') is not False
+        source = 'json'
 
-    # 4. SHOPEE
-    shopee_q = urllib.parse.quote(query_exact)
-    results['shopee'] = {
-        'name': 'Shopee',
-        'title': f"Tìm kiếm {query_exact} trên Shopee",
-        'url': f"https://shopee.vn/search?keyword={shopee_q}",
-        'price': 'Nhiều mức giá',
+    return {
+        'name': shop_name,
+        'title': final_title,
+        'variantTitle': variant_title,
+        'url': best['url'],
+        'price': price,
+        'priceNum': price_num,
         'available': True,
-        'pkgMatch': True
+        'inStock': in_stock,
+        'verified': True,
+        'isSearchFallback': False,
+        'pkgMatch': best['pkgMatch'],
+        'source': source,
+        'badgeText': variant_title or ('Đúng linh kiện' if best['pkgMatch'] else 'Khác kiểu chân'),
     }
-    
-    return results
+
+
+def search_shop_products(name, pkg=''):
+    clean_name = str(name or '').strip()
+    clean_pkg = str(pkg or '').strip()
+    query_exact = f"{clean_name} {clean_pkg}".strip() if clean_pkg else clean_name
+    req_pkg_type = (
+        'dip' if re.search(r'\bdip\b', clean_pkg, re.I)
+        else ('smd' if re.search(r'\b(smd|sop|soic|tssop|qfp)\b', clean_pkg, re.I) else None)
+    )
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        f_tn = ex.submit(
+            _scrape_structured_shop,
+            'Điện tử Tuyết Nga',
+            lambda q: f"https://dientutuyetnga.com/search?type=product&q={urllib.parse.quote_plus(q)}",
+            _parse_tuyetnga_cards,
+            clean_name,
+            clean_pkg,
+            req_pkg_type,
+        )
+        f_hs = ex.submit(
+            _scrape_structured_shop,
+            'HShop.vn',
+            lambda q: f"https://hshop.vn/search?query={urllib.parse.quote_plus(q)}",
+            lambda h: _parse_sapo_cards(h, 'https://hshop.vn'),
+            clean_name,
+            clean_pkg,
+            req_pkg_type,
+        )
+        f_ck = ex.submit(
+            _scrape_structured_shop,
+            'Linh kiện Caka',
+            lambda q: f"https://caka.vn/search?query={urllib.parse.quote_plus(q)}",
+            lambda h: _parse_sapo_cards(h, 'https://caka.vn'),
+            clean_name,
+            clean_pkg,
+            req_pkg_type,
+        )
+        tuyetnga = f_tn.result()
+        hshop = f_hs.result()
+        caka = f_ck.result()
+
+    return {
+        'isLive': True,
+        'fetchedAt': datetime.now(timezone.utc).isoformat(),
+        'tuyetnga': tuyetnga,
+        'hshop': hshop,
+        'caka': caka,
+        'shopee': {
+            'name': 'Shopee',
+            'title': f"Tìm kiếm {query_exact} trên Shopee",
+            'url': f"https://shopee.vn/search?keyword={urllib.parse.quote(query_exact)}",
+            'price': None,
+            'priceNum': None,
+            'available': True,
+            'verified': False,
+            'isSearchFallback': True,
+            'pkgMatch': True,
+            'note': 'Mở tìm kiếm Shopee',
+        },
+    }
+
+
+def _extract_price_from_html_page(html_text):
+    title = ''
+    m_og = (
+        re.search(r'<meta[^>]+property=[\'"]og:title[\'"][^>]+content=[\'"]([^\'"]+)[\'"]', html_text, re.I)
+        or re.search(r'<meta[^>]+content=[\'"]([^\'"]+)[\'"][^>]+property=[\'"]og:title[\'"]', html_text, re.I)
+    )
+    if m_og:
+        title = _clean_html_text(m_og.group(1))
+    if not title:
+        m_h1 = re.search(r'<h1[^>]*>([\s\S]*?)</h1>', html_text, re.I) or re.search(r'<title[^>]*>([\s\S]*?)</title>', html_text, re.I)
+        if m_h1:
+            title = _clean_html_text(m_h1.group(1))
+
+    price_num = None
+    in_stock = True
+
+    for m_ld in re.finditer(r'<script[^>]+type=[\'"]application/ld\+json[\'"][^>]*>([\s\S]*?)</script>', html_text, re.I):
+        try:
+            parsed = json.loads(m_ld.group(1).strip())
+            nodes = parsed if isinstance(parsed, list) else [parsed]
+            for node in nodes:
+                if not isinstance(node, dict) or not node.get('offers'):
+                    continue
+                offers = node['offers']
+                offer = offers[0] if isinstance(offers, list) and offers else (offers if isinstance(offers, dict) else {})
+                p = _parse_vnd_number(offer.get('price') if offer.get('price') is not None else offer.get('lowPrice'))
+                if p:
+                    price_num = p
+                    if offer.get('availability') and re.search(r'OutOfStock', str(offer.get('availability')), re.I):
+                        in_stock = False
+                    if not title and node.get('name'):
+                        title = _clean_html_text(node['name'])
+                    break
+            if price_num:
+                break
+        except Exception:
+            pass
+
+    if not price_num:
+        for m_meta in re.finditer(
+            r'<meta[^>]+(?:property|itemprop|name)=[\'"](?:product:price:amount|og:price:amount|price)[\'"][^>]+content=[\'"]([^\'"]+)[\'"]',
+            html_text,
+            re.I,
+        ):
+            p = _parse_vnd_number(m_meta.group(1))
+            if p:
+                price_num = p
+                break
+
+    if not price_num:
+        for pat in (
+            r'<span[^>]+class=[\'"][^\'"]*product-price[^\'"]*[\'"][^>]*>([\s\S]*?)</span>',
+            r'<div[^>]+class=[\'"][^\'"]*special-price[^\'"]*[\'"][^>]*>([\s\S]*?)</div>',
+            r'<div[^>]+class=[\'"][^\'"]*price-box[^\'"]*[\'"][^>]*>([\s\S]*?)</div>',
+            r'<span[^>]+class=[\'"][^\'"]*woocommerce-Price-amount[^\'"]*[\'"][^>]*>([\s\S]*?)</span>',
+        ):
+            m = re.search(pat, html_text, re.I)
+            if m:
+                p = _parse_vnd_number(_clean_html_text(m.group(1)))
+                if p:
+                    price_num = p
+                    break
+
+    return {'title': title, 'priceNum': price_num, 'price': _format_vnd(price_num), 'inStock': in_stock}
+
+
+def scrape_product_url_price(target_url, pkg=''):
+    try:
+        parsed = urllib.parse.urlparse(str(target_url or '').strip())
+    except Exception:
+        return {'ok': False, 'message': 'Link sản phẩm không hợp lệ'}
+
+    if parsed.scheme not in ('http', 'https') or _is_private_or_local_host(parsed.hostname):
+        return {'ok': False, 'message': 'Không hỗ trợ đọc link nội bộ hoặc giao thức này'}
+
+    req_pkg_type = (
+        'dip' if re.search(r'\bdip\b', pkg, re.I)
+        else ('smd' if re.search(r'\b(smd|sop|soic|tssop|qfp)\b', pkg, re.I) else None)
+    )
+    shop_name = _get_friendly_shop_name(parsed.hostname)
+    href = parsed.geturl()
+
+    if re.search(r'dientutuyetnga\.com|hshop\.vn|caka\.vn', parsed.hostname or '', re.I) and not parsed.path.startswith('/search'):
+        json_info = _verify_shop_product_json(href, req_pkg_type)
+        if json_info and json_info.get('priceNum'):
+            return {
+                'ok': True,
+                'url': href,
+                'title': json_info['title'],
+                'variantTitle': json_info.get('variantTitle', ''),
+                'price': json_info['price'],
+                'priceNum': json_info['priceNum'],
+                'shopName': shop_name,
+                'inStock': json_info.get('inStock') is not False,
+                'verified': True,
+                'source': 'json',
+            }
+
+    try:
+        r = requests.get(href, headers=_SHOP_HEADERS, timeout=7)
+        if not r.ok:
+            return {'ok': False, 'url': href, 'shopName': shop_name, 'message': f'Shop trả về HTTP {r.status_code}'}
+        extracted = _extract_price_from_html_page(r.text)
+        if extracted.get('priceNum'):
+            return {
+                'ok': True,
+                'url': r.url or href,
+                'title': extracted['title'],
+                'variantTitle': '',
+                'price': extracted['price'],
+                'priceNum': extracted['priceNum'],
+                'shopName': shop_name,
+                'inStock': extracted['inStock'],
+                'verified': True,
+                'source': 'html',
+            }
+        return {
+            'ok': False,
+            'url': r.url or href,
+            'title': extracted.get('title', ''),
+            'shopName': shop_name,
+            'message': 'Không đọc được giá trực tiếp từ trang này',
+        }
+    except Exception as e:
+        return {'ok': False, 'url': href, 'shopName': shop_name, 'message': f'Lỗi kết nối tới shop: {e}'}
+
 
 @app.route('/api/shops')
 def get_shops():
@@ -1310,6 +1716,15 @@ def get_shops():
         return jsonify({})
     results = search_shop_products(name, pkg)
     return jsonify(results)
+
+
+@app.route('/api/shop-price')
+def get_shop_price():
+    target_url = request.args.get('url', '').strip()
+    pkg = request.args.get('pkg', '').strip()
+    if not target_url:
+        return jsonify({'ok': False, 'message': 'Thiếu link sản phẩm'}), 400
+    return jsonify(scrape_product_url_price(target_url, pkg))
 
 def start_flask():
     app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False, threaded=True)

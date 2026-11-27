@@ -41,6 +41,8 @@
           cleanCell = arr[0];
           if (!cleanSubCell && arr[1]) cleanSubCell = arr[1];
         }
+        const normalizedShops = p.buyShops || generateShopLinksForPart(p.name, p.package || '');
+        const verifiedMin = typeof getMinPriceString === 'function' ? getMinPriceString(normalizedShops, p.customBuyMeta || null) : '';
         return {
           pinout: p.pinout ? p.pinout.trim().replace(/ /g, '%20') : '',
           inUse: Number(p.inUse || 0),
@@ -57,8 +59,8 @@
           cell: cleanCell,
           subCell: cleanSubCell,
           favorite: !!p.favorite,
-          buyShops: p.buyShops || generateShopLinksForPart(p.name, p.package || ''),
-          minPrice: p.minPrice || getMinPriceString(p.buyShops || generateShopLinksForPart(p.name, p.package || ''))
+          buyShops: normalizedShops,
+          minPrice: verifiedMin
         };
       });
 
@@ -784,6 +786,14 @@
         if (pinoutResults) pinoutResults.classList.add('hidden');
         document.getElementById('partDatasheet').value = p.datasheet || '';
         document.getElementById('partBuyUrl').value = p.buyUrl || '';
+        window._pendingCustomBuyMeta = p.customBuyMeta || null;
+        if (typeof renderPartBuyPricePreview === 'function') {
+          if (p.customBuyMeta && p.customBuyMeta.url === p.buyUrl && p.customBuyMeta.price) {
+            renderPartBuyPricePreview(p.customBuyMeta);
+          } else {
+            renderPartBuyPricePreview(null);
+          }
+        }
         document.getElementById('partNotes').value = p.notes || '';
         btnDel.classList.remove('hidden');
       } else {
@@ -816,6 +826,8 @@
         if (pinoutResults) pinoutResults.classList.add('hidden');
         document.getElementById('partDatasheet').value = '';
         document.getElementById('partBuyUrl').value = '';
+        window._pendingCustomBuyMeta = null;
+        if (typeof renderPartBuyPricePreview === 'function') renderPartBuyPricePreview(null);
         document.getElementById('partNotes').value = '';
         btnDel.classList.add('hidden');
       }
@@ -827,6 +839,7 @@
 
     function closePartModal() {
       document.getElementById('partModal').classList.add('hidden');
+      parts = parts.filter(x => !String(x.id).startsWith('__'));
     }
 
     function savePart(e) {
@@ -882,17 +895,32 @@
       };
 
       const existing = id ? parts.find(x => x.id === id) : null;
-      let buyShops = existing?.buyShops || null;
-      let minPrice = existing?.minPrice || null;
-      if (!buyShops || (existing && existing.package !== newPart.package)) {
-        buyShops = generateShopLinksForPart(newPart.name, newPart.package);
-        minPrice = getMinPriceString(buyShops);
+      const tempFormPart = parts.find(x => x.id === '__temp_form__');
+      parts = parts.filter(x => !String(x.id).startsWith('__'));
+      let buyShops = (existing && existing.name === newPart.name && existing.package === newPart.package && isBuyShopsLiveVerified(existing.buyShops))
+        ? existing.buyShops
+        : null;
+      if (!buyShops && tempFormPart && tempFormPart.name === newPart.name && tempFormPart.package === newPart.package && isBuyShopsLiveVerified(tempFormPart.buyShops)) {
+        buyShops = tempFormPart.buyShops;
       }
-      if (!newPart.buyUrl && buyShops) {
-        newPart.buyUrl = buyShops.tuyetnga?.available ? buyShops.tuyetnga.url : (buyShops.caka?.available ? buyShops.caka.url : buyShops.shopee?.url);
+      if (!buyShops) {
+        buyShops = generateShopLinksForPart(newPart.name, newPart.package);
+      }
+
+      let customBuyMeta = null;
+      if (window._pendingCustomBuyMeta && window._pendingCustomBuyMeta.url === newPart.buyUrl) {
+        customBuyMeta = window._pendingCustomBuyMeta;
+      } else if (existing?.customBuyMeta && existing.customBuyMeta.url === newPart.buyUrl) {
+        customBuyMeta = existing.customBuyMeta;
+      }
+
+      if (!newPart.buyUrl && isBuyShopsLiveVerified(buyShops)) {
+        const bestUrl = typeof getCheapestVerifiedShopUrl === 'function' ? getCheapestVerifiedShopUrl(buyShops) : '';
+        if (bestUrl) newPart.buyUrl = bestUrl;
       }
       newPart.buyShops = buyShops;
-      newPart.minPrice = minPrice;
+      if (customBuyMeta) newPart.customBuyMeta = customBuyMeta;
+      newPart.minPrice = typeof getMinPriceString === 'function' ? getMinPriceString(buyShops, customBuyMeta) : '';
 
       if (newPart.project && !projects.some(pr => pr.name.toLowerCase() === newPart.project.toLowerCase())) {
         projects.push({ id: 'proj_' + Date.now(), name: newPart.project, note: '' });
