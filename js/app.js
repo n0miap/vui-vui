@@ -72,7 +72,8 @@
       renderProjectQuickChips();
       renderParts();
       updateSyncBadge();
-      if (cloudUrl) pullFromCloud(true);
+      if (!window._eeAuthJustSynced && cloudUrl) pullFromCloud(true);
+      window._eeAuthJustSynced = false;
 
       // Ho tro cuon chuot ngang cho cac thanh tab tren PC
       setTimeout(() => {
@@ -975,6 +976,7 @@
         { id: 'pinoutModal', close: typeof closePinoutModal === 'function' ? closePinoutModal : null },
         { id: 'batchEnrichModal', close: typeof closeBatchEnrichModal === 'function' ? closeBatchEnrichModal : null },
         { id: 'settingsModal', close: typeof closeSettingsModal === 'function' ? closeSettingsModal : null },
+        { id: 'accountModal', close: typeof closeAccountModal === 'function' ? closeAccountModal : null },
         { id: 'categoriesModal', close: typeof closeCategoriesModal === 'function' ? closeCategoriesModal : null },
         { id: 'projectsModal', close: typeof closeProjectsModal === 'function' ? closeProjectsModal : null },
         { id: 'boxesModal', close: typeof closeBoxesModal === 'function' ? closeBoxesModal : null }
@@ -993,7 +995,7 @@
       }
 
       // Quét an toàn nếu có bất kỳ overlay modal nào khác đang mở
-      const visibleModals = Array.from(document.querySelectorAll('.fixed.inset-0:not(.hidden)'));
+      const visibleModals = Array.from(document.querySelectorAll('.fixed.inset-0:not(.hidden)')).filter(el => el.id !== 'authGateOverlay');
       if (visibleModals.length > 0) {
         visibleModals[visibleModals.length - 1].classList.add('hidden');
         return true;
@@ -1013,11 +1015,20 @@
 
     // Bấm ra nền đen mờ bên ngoài modal cũng đóng modal
     document.addEventListener('click', (e) => {
-      if (e.target && e.target.classList && e.target.classList.contains('fixed') && e.target.classList.contains('inset-0')) {
+      if (e.target && e.target.id !== 'authGateOverlay' && e.target.classList && e.target.classList.contains('fixed') && e.target.classList.contains('inset-0')) {
         closeTopmostModal();
       }
     });
 
-    init();
-    if (typeof setupPinoutClipboardPaste === 'function') setupPinoutClipboardPaste();
+    function bootAuthenticatedApp() {
+      init();
+      if (typeof setupPinoutClipboardPaste === 'function') setupPinoutClipboardPaste();
+    }
+
+    if (typeof initAuthGate === 'function') {
+      initAuthGate();
+    } else {
+      init();
+      if (typeof setupPinoutClipboardPaste === 'function') setupPinoutClipboardPaste();
+    }
   

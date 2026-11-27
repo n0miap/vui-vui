@@ -463,6 +463,9 @@ function updateAppSwitcherStyles() {
 }
 
 async function switchWorkspaceApp(targetApp) {
+  if (targetApp === 'bedlight' && typeof isOwnerAccount === 'function' && !isOwnerAccount()) {
+    targetApp = 'inventory';
+  }
   blCurrentApp = targetApp === 'bedlight' ? 'bedlight' : 'inventory';
   sessionStorage.setItem('ee_active_workspace_app', blCurrentApp);
   updateAppSwitcherStyles();
@@ -1702,16 +1705,29 @@ function onBedlightTunnelUpdated() {
   }
 }
 
+function startOwnerBedlightOnUnlock() {
+  if (typeof isOwnerAccount === 'function' && !isOwnerAccount()) return;
+  if (blCurrentApp === 'bedlight') {
+    switchWorkspaceApp('bedlight');
+  } else {
+    updateAppSwitcherStyles();
+    blRefreshStatus(false);
+  }
+  if (blHeaderTimer) clearInterval(blHeaderTimer);
+  blHeaderTimer = setInterval(() => {
+    if (typeof isOwnerAccount === 'function' && !isOwnerAccount()) return;
+    if (blCurrentApp !== 'bedlight') blRefreshStatus(false);
+  }, 15000);
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   setTimeout(async () => {
-    if (blCurrentApp === 'bedlight') {
-      switchWorkspaceApp('bedlight');
-    } else {
-      updateAppSwitcherStyles();
-      blRefreshStatus(false);
+    if (typeof initAuthGate === 'function') {
+      if (typeof isOwnerAccount === 'function' && isOwnerAccount()) {
+        startOwnerBedlightOnUnlock();
+      }
+      return;
     }
-    blHeaderTimer = setInterval(() => {
-      if (blCurrentApp !== 'bedlight') blRefreshStatus(false);
-    }, 15000);
+    startOwnerBedlightOnUnlock();
   }, 150);
 });

@@ -848,6 +848,9 @@ function saveGeminiConfig() {
     modelInput.value = normalizedModel;
   }
   updateAiSettingsUI();
+  if (typeof isAuthenticated === 'function' && isAuthenticated() && typeof saveData === 'function') {
+    saveData();
+  }
 
   const testBox = document.getElementById('geminiTestResult');
   if (testBox) {
@@ -867,6 +870,9 @@ function clearGeminiConfig() {
   setGeminiApiKey('');
   clearGeminiCooldowns();
   updateAiSettingsUI();
+  if (typeof isAuthenticated === 'function' && isAuthenticated() && typeof saveData === 'function') {
+    saveData();
+  }
   const testBox = document.getElementById('geminiTestResult');
   if (testBox) {
     testBox.classList.remove('hidden');
@@ -893,6 +899,9 @@ function toggleGeminiKeyVisibility() {
 function toggleAiAutoFallbackSetting(checked) {
   setAiAutoFallback(!!checked);
   updateAiSettingsUI();
+  if (typeof isAuthenticated === 'function' && isAuthenticated() && typeof saveData === 'function') {
+    saveData();
+  }
 }
 
 async function testGeminiConnection() {
@@ -1029,6 +1038,9 @@ function saveOpenAiConfig() {
   setOpenAiBaseUrl(baseUrl);
   setOpenAiModel(model);
   updateAiSettingsUI();
+  if (typeof isAuthenticated === 'function' && isAuthenticated() && typeof saveData === 'function') {
+    saveData();
+  }
 
   const testBox = document.getElementById('openaiTestResult');
   if (testBox) {
@@ -1044,6 +1056,9 @@ function saveOpenAiConfig() {
 function clearOpenAiConfig() {
   setOpenAiApiKey('');
   updateAiSettingsUI();
+  if (typeof isAuthenticated === 'function' && isAuthenticated() && typeof saveData === 'function') {
+    saveData();
+  }
   const testBox = document.getElementById('openaiTestResult');
   if (testBox) {
     testBox.classList.remove('hidden');

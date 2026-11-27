@@ -2,25 +2,70 @@
 // MODULE: CLOUD SYNC & BACKUP (ĐỒNG BỘ CLOUD FIREBASE & SAO LƯU DỮ LIỆU)
 // =========================================================================
 
-    // ================= LƯU TRỮ & ĐỒNG BỘ CLOUD / PI 5 =================
+    // ================= LƯU TRỮ & ĐỒNG BỘ CLOUD (MÃ HÓA RIÊNG TƯ TỪNG NGƯỜI) =================
     async function saveData() {
       localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
       localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
       localStorage.setItem('ee_inventory_categories', JSON.stringify(categories));
       localStorage.setItem('ee_inventory_projects', JSON.stringify(projects));
-      if (cloudUrl) {
+
+      if (typeof isAuthenticated === 'function' && isAuthenticated()) {
         try {
           updateSyncBadge('syncing');
-          const payload = { version: 2, updatedAt: new Date().toISOString(), boxes, parts, categories, projects };
-          await fetch(cloudUrl, {
-            method: 'PATCH',
+          const sess = window.eeAuthSession;
+          const plainVault = {
+            version: 3,
+            updatedAt: new Date().toISOString(),
+            boxes,
+            parts,
+            categories,
+            projects,
+            secrets: typeof collectUserSecretsForVault === 'function' ? collectUserSecretsForVault() : {},
+          };
+          const encryptedEnv = await encryptVaultJson(
+            plainVault,
+            _hexToBytes(sess.encKeyHex),
+            _hexToBytes(sess.macKeyHex),
+            sess.saltB64
+          );
+          try { localStorage.setItem(`ee_vault_cache_${sess.userId}`, JSON.stringify(encryptedEnv)); } catch (_) {}
+
+          const vaultUrl = getCurrentVaultUrl();
+          const res = await fetch(vaultUrl, {
+            method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(encryptedEnv),
           });
-          updateSyncBadge('synced');
+          updateSyncBadge(res.ok ? 'synced' : 'error');
         } catch (e) {
           updateSyncBadge('error');
         }
+        return;
+      }
+
+      if (cloudUrl) {
+        updateSyncBadge('locked');
+      }
+    }
+
+    async function _syncSharedWorkerUrlFromCloud() {
+      const rootBase = typeof getFirebaseRootBase === 'function'
+        ? getFirebaseRootBase()
+        : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2';
+      let workerCandidate = '';
+      try {
+        const wRes = await fetch(`${rootBase}/workerUrl.json`, { cache: 'no-store' });
+        const w = wRes.ok ? await wRes.json() : null;
+        if (w && typeof w === 'string' && w.startsWith('https://')) {
+          workerCandidate = w.trim().replace(/\/$/, '');
+        }
+      } catch (_) {}
+
+      if (workerCandidate && pinoutServerUrl !== workerCandidate) {
+        pinoutServerUrl = workerCandidate;
+        localStorage.setItem('ee_pinout_server_url', pinoutServerUrl);
+        const sInput = document.getElementById('pinoutServerUrlInput');
+        if (sInput) sInput.value = pinoutServerUrl;
       }
     }
 
@@ -28,87 +73,76 @@
       if (!cloudUrl) return;
       try {
         updateSyncBadge('syncing');
-        const res = await fetch(cloudUrl);
-        const data = await res.json();
-        if (data && data.workerUrl && typeof data.workerUrl === 'string' && data.workerUrl.startsWith('https://')) {
-          const workerU = data.workerUrl.trim().replace(/\/$/, '');
-          if (pinoutServerUrl !== workerU) {
-            console.log(`[Cloud Sync] Cập nhật Cloudflare Worker 24/7: ${workerU}`);
-            pinoutServerUrl = workerU;
-            localStorage.setItem('ee_pinout_server_url', pinoutServerUrl);
-            const sInput = document.getElementById('pinoutServerUrlInput');
-            if (sInput) sInput.value = pinoutServerUrl;
-          }
-        } else if (data && data.tunnelUrl && typeof data.tunnelUrl === 'string' && data.tunnelUrl.startsWith('https://')) {
-          const cloudTunnel = data.tunnelUrl.trim();
-          const hasWorker = pinoutServerUrl && pinoutServerUrl.includes('workers.dev');
-          const isRemote = window.location.protocol === 'https:' || !window.location.hostname.match(/^(localhost|127\.0\.0\.1)$/);
-          if (!hasWorker && (isRemote || !pinoutServerUrl || pinoutServerUrl.includes('trycloudflare.com'))) {
-            if (pinoutServerUrl !== cloudTunnel) {
-              console.log(`[Auto-Tunnel] Cập nhật Server Cào Ảnh từ Firebase: ${cloudTunnel}`);
-              pinoutServerUrl = cloudTunnel;
-              localStorage.setItem('ee_pinout_server_url', pinoutServerUrl);
-              const sInput = document.getElementById('pinoutServerUrlInput');
-              if (sInput) sInput.value = pinoutServerUrl;
+        await _syncSharedWorkerUrlFromCloud();
+
+        if (typeof isAuthenticated === 'function' && isAuthenticated()) {
+          const vaultUrl = getCurrentVaultUrl();
+          const res = await fetch(vaultUrl, { cache: 'no-store' });
+          const env = res.ok ? await res.json() : null;
+          if (env && env.ct) {
+            const sess = window.eeAuthSession;
+            const data = await decryptVaultJson(
+              env,
+              _hexToBytes(sess.encKeyHex),
+              _hexToBytes(sess.macKeyHex)
+            );
+            try { localStorage.setItem(`ee_vault_cache_${sess.userId}`, JSON.stringify(env)); } catch (_) {}
+
+            if (Array.isArray(data.parts)) {
+              if (silent && parts.length > 5 && data.parts.length < parts.length) {
+                console.warn(`[Vault Sync] Kho trên máy (${parts.length}) nhiều hơn Cloud (${data.parts.length}). Tự động đồng bộ lên Cloud.`);
+                await saveData();
+                updateSyncBadge('synced');
+                return;
+              }
+              if (!silent && parts.length > data.parts.length) {
+                const confirmed = confirm(`⚠️ CẢNH BÁO: Kho trên thiết bị này đang có ${parts.length} linh kiện, nhưng trên Cloud chỉ có ${data.parts.length} linh kiện.\n\nBạn có chắc chắn muốn TẢI TỪ CLOUD VỀ và ghi đè máy không?`);
+                if (!confirmed) {
+                  updateSyncBadge('synced');
+                  return;
+                }
+              }
+
+              try {
+                localStorage.setItem('ee_inventory_auto_backup', JSON.stringify({
+                  savedAt: new Date().toISOString(),
+                  boxes, parts, categories, projects,
+                }));
+              } catch (e) {}
+
+              if (typeof applyDecodedVaultToMemory === 'function') {
+                applyDecodedVaultToMemory(data);
+              } else {
+                parts = data.parts;
+                if (Array.isArray(data.boxes)) boxes = data.boxes;
+                if (Array.isArray(data.categories)) categories = data.categories;
+                if (Array.isArray(data.projects)) projects = data.projects;
+              }
+
+              activePreviewBoxId = boxes[0]?.id || null;
+              renderCategories();
+              populateCategorySelect();
+              populateProjectDatalist();
+              renderProjectQuickChips();
+              renderParts();
             }
-          }
-        }
-        if (data && Array.isArray(data.parts)) {
-          // Bảo vệ chống mất dữ liệu: Nếu kho máy đang có nhiều hơn 5 món mà Cloud chỉ có ít hơn (ví dụ 4 món default)
-          if (silent && parts.length > 5 && data.parts.length < parts.length) {
-            console.warn(`[Cloud Sync] Kho trên máy (${parts.length}) nhiều hơn Cloud (${data.parts.length}). Tự động cập nhật kho máy lên Cloud.`);
+            updateSyncBadge('synced');
+            if (!silent) {
+              closeSettingsModal();
+              alert(`Đã tải và giải mã thành công ${parts.length} linh kiện & ${boxes.length} hộp của riêng bạn!`);
+            }
+            return;
+          } else {
             await saveData();
             updateSyncBadge('synced');
             return;
           }
-          if (!silent && parts.length > data.parts.length) {
-            const confirmed = confirm(`⚠️ CẢNH BÁO: Kho trên thiết bị này đang có ${parts.length} linh kiện, nhưng trên Cloud chỉ có ${data.parts.length} linh kiện.\n\nBạn có chắc chắn muốn TẢI TỪ CLOUD VỀ và ghi đè máy không?`);
-            if (!confirmed) {
-              updateSyncBadge('synced');
-              return;
-            }
-          }
-          
-          // Tạo bản snapshot sao lưu cục bộ trước khi ghi đè
-          try {
-            localStorage.setItem('ee_inventory_auto_backup', JSON.stringify({
-              savedAt: new Date().toISOString(),
-              boxes, parts, categories, projects
-            }));
-          } catch (e) {}
+        }
 
-          parts = data.parts;
-          if (Array.isArray(data.boxes)) boxes = data.boxes;
-          if (Array.isArray(data.categories)) categories = data.categories;
-          if (Array.isArray(data.projects)) projects = data.projects;
-          
-          localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
-          localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
-          localStorage.setItem('ee_inventory_categories', JSON.stringify(categories));
-          localStorage.setItem('ee_inventory_projects', JSON.stringify(projects));
-          
-          activePreviewBoxId = boxes[0]?.id || null;
-          renderCategories();
-          populateCategorySelect();
-          populateProjectDatalist();
-          renderProjectQuickChips();
-          renderParts();
-        } else if (Array.isArray(data)) {
-          // Tương thích dữ liệu từ bản v1.0
-          parts = data;
-          localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
-          renderParts();
-        } else if (data === null) {
-          await saveData();
-        }
-        updateSyncBadge('synced');
-        if (!silent) {
-          closeSettingsModal();
-          alert(`Đã tải về và đồng bộ thành công ${parts.length} linh kiện và ${boxes.length} hộp từ Cloud!`);
-        }
+        updateSyncBadge('locked');
       } catch (e) {
         updateSyncBadge('error');
-        if (!silent) alert('Không kết nối được với Cloud URL!');
+        if (!silent) alert('Không kết nối được hoặc không giải mã được kho từ Cloud!');
       }
     }
 
@@ -135,14 +169,18 @@
 
     function updateSyncBadge(state) {
       const el = document.getElementById('syncStatus');
+      if (!el) return;
+      const authed = typeof isAuthenticated === 'function' && isAuthenticated();
       if (!cloudUrl) {
         el.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 inline-block"></span> Lưu trên máy (Local)`;
+      } else if (!authed || state === 'locked') {
+        el.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 inline-block"></span> Chờ đăng nhập mở khóa kho`;
       } else if (state === 'syncing') {
-        el.innerHTML = `<span class="w-2 h-2 rounded-full bg-sky-400 animate-ping inline-block"></span> Đang đồng bộ Cloud...`;
+        el.innerHTML = `<span class="w-2 h-2 rounded-full bg-sky-400 animate-ping inline-block"></span> Đang mã hóa &amp; đồng bộ...`;
       } else if (state === 'error') {
         el.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-500 inline-block"></span> Lỗi kết nối Cloud`;
       } else {
-        el.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span> Đã đồng bộ Cloud`;
+        el.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span> 🔒 Kho riêng đã mã hóa AES-256`;
       }
     }
 
@@ -219,38 +257,12 @@
       cloudUrl = url;
       localStorage.setItem('ee_inventory_cloud_url', cloudUrl);
       if (cloudUrl) {
-        // Kiểm tra an toàn trước khi đẩy: Nếu máy mới mở lần đầu (ít linh kiện) mà trên Cloud đã có kho đầy đủ
-        try {
-          updateSyncBadge('syncing');
-          const res = await fetch(cloudUrl);
-          const cloudData = await res.json();
-          if (cloudData && Array.isArray(cloudData.parts) && cloudData.parts.length > parts.length) {
-            // Máy mới (hoặc sau khi cài lại) -> Tự động kéo kho đầy đủ từ Cloud về thay vì đẩy 4 món rỗng lên đè!
-            parts = cloudData.parts;
-            if (Array.isArray(cloudData.boxes)) boxes = cloudData.boxes;
-            if (Array.isArray(cloudData.categories)) categories = cloudData.categories;
-            if (Array.isArray(cloudData.projects)) projects = cloudData.projects;
-            
-            localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
-            localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
-            localStorage.setItem('ee_inventory_categories', JSON.stringify(categories));
-            localStorage.setItem('ee_inventory_projects', JSON.stringify(projects));
-            
-            activePreviewBoxId = boxes[0]?.id || null;
-            renderCategories();
-            populateCategorySelect();
-            populateProjectDatalist();
-            renderProjectQuickChips();
-            renderParts();
-            updateSyncBadge('synced');
-            alert(`Đã kết nối Cloud thành công!\nThiết bị đã nhận diện và tải về toàn bộ kho gồm ${parts.length} linh kiện và ${boxes.length} hộp của bạn.`);
-            closeSettingsModal();
-            return;
-          }
-        } catch (e) {}
-        
-        await saveData();
-        alert(`Đã lưu và đẩy cả ${boxes.length} Sơ đồ Hộp + ${parts.length} Linh kiện lên Cloud!`);
+        if (typeof isAuthenticated === 'function' && isAuthenticated()) {
+          await saveData();
+          alert(`Đã lưu kết nối Cloud & đồng bộ kho mã hóa riêng (${parts.length} linh kiện, ${boxes.length} hộp)!`);
+        } else {
+          updateSyncBadge('locked');
+        }
       } else {
         updateSyncBadge();
       }

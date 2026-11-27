@@ -45,6 +45,86 @@
 </head>
 <body class="min-h-screen pb-24">
 
+  <!-- ================= AUTH GATE: ĐĂNG NHẬP / KHO RIÊNG TƯ MÃ HÓA AES-256 ================= -->
+  <div id="authGateOverlay" class="fixed inset-0 z-[80] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+    <div class="bg-slate-900 border border-slate-700/90 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden my-auto">
+      <div class="p-5 border-b border-slate-800 bg-slate-950/60 flex items-center gap-3">
+        <div class="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center shrink-0">
+          <i data-lucide="shield-check" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <h2 class="font-bold text-base text-white">Kho Linh Kiện EE • Bảo Mật Riêng Tư</h2>
+          <p class="text-[11px] text-slate-400">Mã hóa đầu cuối AES-256 theo mật khẩu từng người</p>
+        </div>
+      </div>
+
+      <div class="p-5 flex flex-col gap-3.5 text-sm">
+        <!-- Banner Thiết lập Chủ Kho lần đầu (tự hiện khi trên Cloud chưa có Owner) -->
+        <div id="authOwnerSetupBanner" class="hidden bg-cyan-950/40 border border-cyan-500/40 rounded-xl p-3 text-xs text-cyan-200 leading-relaxed">
+          <p class="font-bold text-cyan-300 flex items-center gap-1.5 mb-1">
+            <i data-lucide="crown" class="w-4 h-4"></i> Thiết lập Chủ Kho (Lần đầu)
+          </p>
+          <p>Bạn là người đăng ký đầu tiên — tài khoản này sẽ giữ quyền <b>Chủ kho (kèm Bedlight &amp; FFT)</b> và tự động nạp &amp; mã hóa toàn bộ kho linh kiện + API Key cũ của bạn. Các bạn bè đăng ký sau sẽ có kho riêng hoàn toàn và không thấy Bedlight.</p>
+        </div>
+
+        <!-- Tabs Đăng nhập / Tạo kho mới -->
+        <div class="flex bg-slate-950 p-1 rounded-xl border border-slate-800 gap-1">
+          <button type="button" id="authTabBtn_login" onclick="switchAuthTab('login')" class="flex-1 py-2 text-xs font-bold rounded-lg bg-emerald-600 text-white shadow transition">
+            Đăng nhập
+          </button>
+          <button type="button" id="authTabBtn_register" onclick="switchAuthTab('register')" class="flex-1 py-2 text-xs font-semibold rounded-lg text-slate-400 hover:text-white transition">
+            Tạo kho riêng mới
+          </button>
+        </div>
+
+        <form onsubmit="handleAuthFormSubmit(event)" class="flex flex-col gap-3">
+          <div>
+            <label class="text-xs font-semibold text-slate-300 block mb-1">Tên tài khoản</label>
+            <input id="authUsernameInput" type="text" autocomplete="username" required placeholder="VD: phu, nam, linh..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:border-emerald-500 focus:outline-none">
+          </div>
+
+          <div>
+            <label class="text-xs font-semibold text-slate-300 block mb-1">Mật khẩu mã hóa (tối thiểu 6 ký tự)</label>
+            <div class="relative">
+              <input id="authPasswordInput" type="password" autocomplete="current-password" required placeholder="Nhập mật khẩu để giải mã kho..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 pr-9 text-xs text-white focus:border-emerald-500 focus:outline-none">
+              <button type="button" onclick="toggleAuthPassVisibility('authPasswordInput','authPassEyeIcon')" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+                <i id="authPassEyeIcon" data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div id="authRegisterExtraFields" class="hidden flex flex-col gap-2.5">
+            <div>
+              <label class="text-xs font-semibold text-slate-300 block mb-1">Xác nhận lại mật khẩu</label>
+              <input id="authPasswordConfirmInput" type="password" autocomplete="new-password" placeholder="Nhập lại mật khẩu..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:border-emerald-500 focus:outline-none">
+            </div>
+            <label id="authStarterSamplesWrap" class="hidden flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input id="authIncludeSamplesCheckbox" type="checkbox" class="w-4 h-4 rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-0">
+              <span>Thêm 4 linh kiện mẫu để làm quen giao diện</span>
+            </label>
+          </div>
+
+          <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input id="authRememberCheckbox" type="checkbox" checked class="w-4 h-4 rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-0">
+            <span>Ghi nhớ đăng nhập trên thiết bị này</span>
+          </label>
+
+          <div id="authErrorBox" class="hidden text-xs bg-rose-950/50 border border-rose-500/40 text-rose-300 rounded-xl p-2.5"></div>
+
+          <button id="authSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-950/40 flex items-center justify-center gap-2 transition">
+            <i data-lucide="lock-open" class="w-4 h-4"></i>
+            <span id="authSubmitBtnText">Mở Khóa Kho Riêng</span>
+          </button>
+        </form>
+
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 text-[11px] text-slate-400 leading-relaxed flex items-start gap-2">
+          <i data-lucide="key-round" class="w-4 h-4 text-amber-400 shrink-0 mt-0.5"></i>
+          <span>Dữ liệu kho &amp; API Key AI của bạn được mã hóa bằng mật khẩu trước khi lên Cloud. Người khác (kể cả cùng dùng chung link web) không thể xem hay mở được kho của bạn.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- HEADER -->
   <header class="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-4 py-3">
     <div class="max-w-6xl mx-auto flex flex-col gap-3">
@@ -118,10 +198,12 @@
           <i data-lucide="boxes" class="w-3.5 h-3.5"></i>
           <span>Kho Linh Kiện</span>
         </button>
-        <button id="appSwitchBtn_bedlight" onclick="switchWorkspaceApp('bedlight')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white">
+        <button id="appSwitchBtn_bedlight" onclick="switchWorkspaceApp('bedlight')" class="hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white">
           <i data-lucide="lamp-desk" class="w-3.5 h-3.5 text-cyan-400"></i>
           <span>Bedlight &amp; FFT</span>
           <span id="blHeaderBadge" class="inline-flex items-center text-[10px] px-1 py-0.5 rounded-full bg-slate-800 text-slate-400"><span class="w-1.5 h-1.5 rounded-full bg-slate-500 inline-block"></span></span>
+        </button>
+        <button id="authUserPill" onclick="openAccountModal()" class="hidden ml-auto flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-700 bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition whitespace-nowrap shrink-0" title="Quản lý Tài khoản, Đổi mật khẩu &amp; Đăng xuất">
         </button>
       </div>
 
@@ -708,7 +790,7 @@
           </div>
 
           <!-- Ô cấu hình địa chỉ ESP32 Bedlight cho Gateway -->
-          <div class="bg-slate-800/70 border border-cyan-500/30 rounded-xl p-3 flex flex-col gap-2">
+          <div id="settingsBedlightCard" class="bg-slate-800/70 border border-cyan-500/30 rounded-xl p-3 flex flex-col gap-2">
             <div class="flex items-center justify-between">
               <label class="text-xs font-semibold text-cyan-400 flex items-center gap-1.5">
                 <i data-lucide="lamp-desk" class="w-4 h-4"></i> Địa Chỉ ESP32 Bedlight (LAN qua Gateway):
@@ -724,7 +806,7 @@
           </div>
 
           <!-- Cấu hình Link Tunnel cố định (Cloudflare Named Token) -->
-          <div class="bg-slate-800/70 border border-amber-500/30 rounded-xl p-3 flex flex-col gap-2">
+          <div id="settingsTunnelCard" class="bg-slate-800/70 border border-amber-500/30 rounded-xl p-3 flex flex-col gap-2">
             <div class="flex items-center justify-between">
               <label class="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
                 <i data-lucide="pin" class="w-4 h-4"></i> Tunnel Cố Định (Cloudflare Named Token):
@@ -1947,6 +2029,74 @@
 
 
 
+  <!-- ================= MODAL 12: QUẢN LÝ TÀI KHOẢN & BẢO MẬT KHO RIÊNG ================= -->
+  <div id="accountModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-950/50">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+            <i data-lucide="shield-check" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h3 id="accountModalName" class="font-bold text-base text-white">Tài khoản</h3>
+              <span id="accountModalRoleBadge" class="text-[10px] px-2 py-0.5 rounded-full">Vai trò</span>
+            </div>
+            <p id="accountModalId" class="text-[11px] text-slate-400 font-mono">ID: --</p>
+          </div>
+        </div>
+        <button onclick="closeAccountModal()" class="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="p-4 flex flex-col gap-3.5 overflow-y-auto text-sm">
+        <div class="bg-slate-800/70 border border-emerald-500/30 rounded-xl p-3 flex flex-col gap-1">
+          <span class="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+            <i data-lucide="lock" class="w-3.5 h-3.5"></i> Dữ liệu đang mã hóa AES-256-CTR + HMAC-SHA256
+          </span>
+          <p id="accountSecretsStatus" class="text-[11px] text-slate-300"></p>
+        </div>
+
+        <!-- Đổi mật khẩu -->
+        <form onsubmit="handleChangePassword(event)" class="bg-slate-800/60 border border-slate-700 rounded-xl p-3 flex flex-col gap-2">
+          <span class="text-xs font-semibold text-white flex items-center gap-1.5">
+            <i data-lucide="key-round" class="w-3.5 h-3.5 text-amber-400"></i> Đổi mật khẩu &amp; tạo khóa mã hóa mới
+          </span>
+          <input id="accOldPass" type="password" required placeholder="Mật khẩu hiện tại" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input id="accNewPass" type="password" required placeholder="Mật khẩu mới (>= 6 ký tự)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none">
+            <input id="accConfirmPass" type="password" required placeholder="Nhập lại mật khẩu mới" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none">
+          </div>
+          <div id="accountPassMsg" class="hidden"></div>
+          <button type="submit" class="py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs transition">
+            Đổi Mật Khẩu &amp; Mã Hóa Lại Kho
+          </button>
+        </form>
+
+        <!-- Dọn dữ liệu plaintext cũ (Chỉ Chủ Kho thấy) -->
+        <div id="accountOwnerLegacyBox" class="hidden bg-cyan-950/30 border border-cyan-500/30 rounded-xl p-3 flex flex-col gap-2">
+          <span class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+            <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i> Dọn bản kho chưa mã hóa cũ (Chỉ Chủ kho)
+          </span>
+          <p id="accountLegacyStatus" class="text-[11px] text-slate-300 leading-relaxed"></p>
+          <button id="btnPurgeLegacyCloud" type="button" onclick="purgeLegacyPlaintextCloud()" class="hidden py-2 px-3 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white font-semibold text-xs transition">
+            Xóa bản không mã hóa cũ trên Cloud
+          </button>
+        </div>
+
+        <div class="flex gap-2 pt-1">
+          <button type="button" onclick="exportJSON()" class="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition">
+            <i data-lucide="download" class="w-3.5 h-3.5 text-emerald-400"></i> Xuất Backup .JSON
+          </button>
+          <button type="button" onclick="handleAuthLogout(false)" class="flex-1 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 text-rose-300 border border-rose-500/40 text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+            <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Đăng xuất &amp; Khóa kho
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast thông báo nhỏ góc dưới -->
 
   <div id="kdbToast" class="hidden"></div>
@@ -1956,8 +2106,9 @@
     <!-- ================= CÁC THƯ VIỆN & MODULE CODE (GIỐNG #INCLUDE TRONG ARDUINO/ESP32) ================= -->
   <script src="js/ai_cache.js?v=2.1.12"></script>
   <script src="js/data.js?v=2.1.12"></script>
-  <script src="js/cloud.js?v=3.0.0"></script>
-  <script src="js/ai.js?v=3.2.0"></script>
+  <script src="js/auth.js?v=1.0.0"></script>
+  <script src="js/cloud.js?v=3.3.0"></script>
+  <script src="js/ai.js?v=3.3.0"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>
   <script src="js/pinout.js?v=3.2.0"></script>
@@ -1965,8 +2116,8 @@
   <script src="js/projects.js?v=2.1.12"></script>
   <script src="js/batch_scan.js?v=3.2.0"></script>
   <script src="js/achievement74.js?v=2.1.12"></script>
-  <script src="js/bedlight.js?v=3.0.2"></script>
-  <script src="js/app.js?v=3.2.0"></script>
+  <script src="js/bedlight.js?v=3.3.0"></script>
+  <script src="js/app.js?v=3.3.0"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {
