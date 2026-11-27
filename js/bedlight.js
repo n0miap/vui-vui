@@ -50,13 +50,16 @@ function getBedlightTransportMode() {
 }
 
 function blGetFirebaseBase() {
-  const baseCloud = (typeof cloudUrl !== 'undefined' && cloudUrl)
+  const defaultBase = 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2/bedlight';
+  const raw = (typeof cloudUrl !== 'undefined' && cloudUrl)
     ? cloudUrl
-    : (typeof DEFAULT_CLOUD_URL !== 'undefined'
-        ? DEFAULT_CLOUD_URL
-        : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2.json');
-  const trimmed = baseCloud.trim().replace(/\.json$/i, '');
-  return trimmed + '/bedlight';
+    : (typeof DEFAULT_CLOUD_URL !== 'undefined' ? DEFAULT_CLOUD_URL : '');
+  try {
+    if (raw && raw.includes('firebase')) {
+      return new URL(raw).origin + '/ee_lab_v2/bedlight';
+    }
+  } catch (e) {}
+  return defaultBase;
 }
 
 function getBedlightApiBase() {
@@ -122,13 +125,13 @@ function buildBedlightUI() {
           </div>
           <div>
             <h2 class="text-sm sm:text-base font-bold text-white leading-tight">Smart Bedlight &amp; LED Matrix FFT Pro</h2>
-            <p class="text-[11px] text-slate-400" id="blTopMeta">Đang kết nối qua Gateway...</p>
+            <p class="text-[11px] text-slate-400" id="blTopMeta">Đang kết nối ESP32 Bedlight...</p>
           </div>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
-          <span id="blConnBadge" class="text-[11px] px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300 font-medium">Đang kết nối SSE...</span>
+          <span id="blConnBadge" class="text-[11px] px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300 font-medium">Đang kết nối...</span>
           <button onclick="openSettingsModal('server')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs flex items-center gap-1 transition">
-            <i data-lucide="sliders" class="w-3.5 h-3.5 text-cyan-400"></i> Gateway &amp; IP
+            <i data-lucide="sliders" class="w-3.5 h-3.5 text-cyan-400"></i> Server &amp; IP
           </button>
         </div>
       </div>
@@ -136,8 +139,8 @@ function buildBedlightUI() {
       <!-- OFFLINE / ERROR BANNER -->
       <div id="blOfflineBanner" class="hidden bg-rose-950/40 border border-rose-500/40 rounded-2xl p-3 text-xs text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
-          <b class="text-rose-300">Chưa kết nối được ESP32 Bedlight qua Gateway.</b>
-          <span id="blOfflineReason" class="text-rose-200/80 ml-1">Kiểm tra server Laptop hoặc địa chỉ IP Bedlight.</span>
+          <b class="text-rose-300">Chưa kết nối được ESP32 Bedlight.</b>
+          <span id="blOfflineReason" class="text-rose-200/80 ml-1">Kiểm tra nguồn / WiFi của ESP32 hoặc mở trực tiếp LAN.</span>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <button onclick="blManualReconnect()" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium">Thử lại</button>
