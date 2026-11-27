@@ -106,7 +106,8 @@ const ELECTRONICS_WP_SITES = [
 ];
 
 const PINOUT_BAD_URL_RE = /\b(logo|avatar|favicon|meme|wallpaper|banner|advert|icon-?16|sprite|emoji|cat-|teams)\b/i;
-const TRUSTED_PINOUT_DOMAINS_RE = /(microcontrollerslab|how2electronics|lastminuteengineers|randomnerdtutorials|eleccircuit|solderingmind|deepbluembedded|components101|circuitdigest|electronicwings|wikimedia|wikipedia|ti\.com|espressif|allaboutcircuits|elprocus|playwithcircuit|rgelectrics|bettlink|jlcpcb)/i;
+const PINOUT_SHOP_NOISE_RE = /(alicdn|aliexpress|susercontent|shopee|lazada|ebay|amazon|tokopedia|dhgate|banggood|\b\d+\s*pcs\b|lot\s+of\s+\d+)/i;
+const TRUSTED_PINOUT_DOMAINS_RE = /(microcontrollerslab|how2electronics|lastminuteengineers|randomnerdtutorials|eleccircuit|solderingmind|deepbluembedded|components101|circuitdigest|electronicwings|wikimedia|wikipedia|ti\.com|espressif|allaboutcircuits|elprocus|playwithcircuit|rgelectrics|bettlink|jlcpcb|analog\.com)/i;
 
 function buildComponentAliases(name = '') {
   const raw = String(name || '').trim();
@@ -167,6 +168,7 @@ function scorePinoutCandidate(title, imgUrl, pageUrl, name, pkg = '', requireDia
   }
 
   if (TRUSTED_PINOUT_DOMAINS_RE.test(`${urlStr} ${pageUrl || ''}`)) score += 20;
+  if (PINOUT_SHOP_NOISE_RE.test(`${title || ''} ${urlStr} ${pageUrl || ''}`)) score -= 75;
   return score;
 }
 
@@ -266,7 +268,237 @@ async function fetchWikimediaPinouts(name, pkg) {
   return out;
 }
 
-async function searchPinoutImages(name, pkg = '') {
+async function findBestJlcpcbComponents(name, pkg = '') {
+  try {
+    const r = await fetch(
+      'https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList',
+      {
+        method: 'POST',
+        headers: { ...SCRAPE_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keyword: String(name || '').trim(), pageSize: 8, currentPage: 1 }),
+        signal: AbortSignal.timeout(7500),
+      }
+    );
+    if (!r.ok) return [];
+    const data = await r.json().catch(() => null);
+    const list = data?.data?.componentPageInfo?.list || [];
+    const aliases = buildComponentAliases(name);
+    const pkgLo = String(pkg || '').toLowerCase();
+    const cands = [];
+
+    for (const item of list) {
+      const lcsc = String(item?.componentCode || '').trim().toUpperCase();
+      if (!lcsc) continue;
+      const model = cleanText(item?.componentModelEn || '');
+      const brand = cleanText(item?.componentBrandEn || '');
+      const pkgSpec = cleanText(item?.componentSpecificationEn || '');
+      const mCompact = model.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      const matched = aliases.some((al) => {
+        const c = al.replace(/[^a-z0-9]/g, '');
+        return c && mCompact.includes(c);
+      });
+      if (!matched) continue;
+
+      let score = 80;
+      if (mCompact === aliases[0]?.replace(/[^a-z0-9]/g, '')) score += 30;
+      if (MAJOR_SEMI_BRANDS_RE.test(brand)) score += 30;
+      const pkgTarget = `${pkgSpec} ${model}`;
+      if (/\bdip\b/.test(pkgLo)) {
+        if (/\bdip\b/i.test(pkgTarget)) score += 45;
+        else if (/\b(so|sop|soic|tssop|qfn)\b/i.test(pkgTarget)) score -= 25;
+      }
+      if (/\b(smd|sop|soic)\b/.test(pkgLo)) {
+        if (/\b(so|sop|soic|tssop)\b/i.test(pkgTarget)) score += 45;
+        else if (/\bdip\b/i.test(pkgTarget)) score -= 25;
+      }
+      cands.push({ lcsc, model, brand, pkgSpec, score });
+    }
+    return cands.sort((a, b) => b.score - a.score).slice(0, 3);
+  } catch (_) {
+    return [];
+  }
+}
+
+const _easyEdaPinCache = new Map();
+
+async function fetchEasyEdaPins(lcscCode) {
+  const code = String(lcscCode || '').trim().toUpperCase();
+  if (!/^C\d+$/i.test(code)) return null;
+  if (_easyEdaPinCache.has(code)) return _easyEdaPinCache.get(code);
+  try {
+    const r = await fetch(`https://easyeda.com/api/products/${code}/components?version=6.4.19.5`, {
+      headers: SCRAPE_HEADERS,
+      signal: AbortSignal.timeout(7500),
+    });
+    if (!r.ok) return null;
+    const d = await r.json().catch(() => null);
+    const res = d?.result;
+    const shapes = res?.dataStr?.shape;
+    if (!Array.isArray(shapes)) return null;
+
+    const pinMap = new Map();
+    for (const s of shapes) {
+      if (typeof s !== 'string' || !s.startsWith('P~')) continue;
+      const segs = s.split('^^');
+      const s0 = (segs[0] || '').split('~');
+      const s3 = (segs[3] || '').split('~');
+      const s4 = (segs[4] || '').split('~');
+      const num = cleanText(s0[3] || s4[4] || '');
+      const pname = cleanText(s3[4] || num || '');
+      if (num && !pinMap.has(num)) {
+        pinMap.set(num, { num, name: pname || `PIN${num}` });
+      }
+    }
+    if (pinMap.size < 2) return null;
+    const pins = Array.from(pinMap.values());
+    const allInt = pins.every((p) => /^\d+$/.test(p.num));
+    if (allInt) {
+      pins.sort((a, b) => parseInt(a.num, 10) - parseInt(b.num, 10));
+    }
+    const result = { title: cleanText(res?.title || code), pins };
+    _easyEdaPinCache.set(code, result);
+    return result;
+  } catch (_) {
+    return null;
+  }
+}
+
+function escapeXml(str = '') {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function classifyPinRoleColors(pinName = '') {
+  const u = String(pinName || '').toUpperCase().trim();
+  if (/^(VCC|VDD|V\+|VL|AVCC|PVCC|VIN|VBUS|3V3|5V|VS)$/i.test(u) || /^V(CC|DD)/.test(u)) {
+    return { bg: '#fee2e2', border: '#ef4444', text: '#991b1b' };
+  }
+  if (/^(GND|VSS|V-|VEE|AGND|PGND|DGND|COM)$/i.test(u) || /^GND|^VSS/.test(u)) {
+    return { bg: '#e2e8f0', border: '#475569', text: '#0f172a' };
+  }
+  if (/^(NC|DNC|N\.C\.)$/i.test(u)) {
+    return { bg: '#f1f5f9', border: '#94a3b8', text: '#64748b' };
+  }
+  if (/CLK|SHCP|STCP|OE|MR|RST|EN|CS|IN\d*|TRIG|THRES|CONT|SET|RESET|SEL|A\d+$/i.test(u)) {
+    return { bg: '#e0f2fe', border: '#0284c7', text: '#075985' };
+  }
+  return { bg: '#d1fae5', border: '#059669', text: '#065f46' };
+}
+
+function renderIcPinoutSvg({ title, pkgSpec, lcsc, pins }) {
+  const w = 640;
+  const n = pins.length;
+  const allSequential = n >= 4 && n <= 40 && n % 2 === 0 && pins.every((p, idx) => p.num === String(idx + 1));
+
+  const headerSvg = `
+    <rect x="0" y="0" width="${w}" height="100%" rx="14" fill="#ffffff"/>
+    <text x="${w / 2}" y="30" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0f172a">${escapeXml(title || 'IC Pinout')}</text>
+    <text x="${w / 2}" y="50" text-anchor="middle" font-family="Consolas, monospace" font-size="12" fill="#475569">${escapeXml(`${pkgSpec ? pkgSpec + ' • ' : ''}${n}-Pin Top View${lcsc ? ' • ' + lcsc : ''}`)}</text>
+  `;
+
+  if (allSequential) {
+    const half = n / 2;
+    const rowH = 34;
+    const bodyTop = 72;
+    const bodyH = half * rowH + 20;
+    const h = bodyTop + bodyH + 34;
+    const bodyW = 190;
+    const bodyX = (w - bodyW) / 2;
+
+    let rowsSvg = '';
+    for (let i = 0; i < half; i++) {
+      const leftPin = pins[i];
+      const rightPin = pins[n - 1 - i];
+      const cy = bodyTop + 26 + i * rowH;
+
+      const lCol = classifyPinRoleColors(leftPin.name);
+      const rCol = classifyPinRoleColors(rightPin.name);
+      const lText = leftPin.name.length > 14 ? leftPin.name.slice(0, 13) + '…' : leftPin.name;
+      const rText = rightPin.name.length > 14 ? rightPin.name.slice(0, 13) + '…' : rightPin.name;
+
+      // Left leg + pin badge
+      rowsSvg += `
+        <rect x="${bodyX - 24}" y="${cy - 6}" width="24" height="12" rx="2" fill="#94a3b8"/>
+        <text x="${bodyX + 16}" y="${cy + 4}" text-anchor="start" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#e2e8f0">${escapeXml(leftPin.num)}</text>
+        <rect x="${bodyX - 186}" y="${cy - 12}" width="154" height="24" rx="6" fill="${lCol.bg}" stroke="${lCol.border}" stroke-width="1.4"/>
+        <text x="${bodyX - 109}" y="${cy + 4}" text-anchor="middle" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="${lCol.text}">${escapeXml(lText)}</text>
+      `;
+
+      // Right leg + pin badge
+      rowsSvg += `
+        <rect x="${bodyX + bodyW}" y="${cy - 6}" width="24" height="12" rx="2" fill="#94a3b8"/>
+        <text x="${bodyX + bodyW - 16}" y="${cy + 4}" text-anchor="end" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#e2e8f0">${escapeXml(rightPin.num)}</text>
+        <rect x="${bodyX + bodyW + 32}" y="${cy - 12}" width="154" height="24" rx="6" fill="${rCol.bg}" stroke="${rCol.border}" stroke-width="1.4"/>
+        <text x="${bodyX + bodyW + 109}" y="${cy + 4}" text-anchor="middle" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="${rCol.text}">${escapeXml(rText)}</text>
+      `;
+    }
+
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
+      ${headerSvg}
+      <rect x="${bodyX}" y="${bodyTop}" width="${bodyW}" height="${bodyH}" rx="10" fill="#1e293b" stroke="#0f172a" stroke-width="2"/>
+      <path d="M ${w / 2 - 18} ${bodyTop} A 18 14 0 0 0 ${w / 2 + 18} ${bodyTop}" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>
+      <circle cx="${bodyX + 18}" cy="${bodyTop + 14}" r="4.5" fill="#f8fafc"/>
+      <text x="${w / 2}" y="${bodyTop + bodyH / 2 + 4}" text-anchor="middle" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#64748b">${escapeXml(title.slice(0, 14))}</text>
+      ${rowsSvg}
+      <text x="${w / 2}" y="${h - 10}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#64748b">Generated from EasyEDA / LCSC Official Symbol • EE Lab Inventory</text>
+    </svg>`;
+  }
+
+  // Fallback Grid Layout (TO-220, SOT-23, MCUs > 40 pins, odd pinouts)
+  const shown = pins.slice(0, 64);
+  const cols = n <= 6 ? 1 : 2;
+  const rows = Math.ceil(shown.length / cols);
+  const cellH = 30;
+  const startY = 72;
+  const h = startY + rows * cellH + 34;
+  let cellsSvg = '';
+  for (let i = 0; i < shown.length; i++) {
+    const p = shown[i];
+    const colIdx = i % cols;
+    const rowIdx = Math.floor(i / cols);
+    const x = cols === 1 ? 150 : (colIdx === 0 ? 36 : 330);
+    const cellW = cols === 1 ? 340 : 274;
+    const y = startY + rowIdx * cellH;
+    const c = classifyPinRoleColors(p.name);
+    cellsSvg += `
+      <rect x="${x}" y="${y}" width="${cellW}" height="24" rx="6" fill="${c.bg}" stroke="${c.border}" stroke-width="1.3"/>
+      <text x="${x + 12}" y="${y + 16}" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">#${escapeXml(p.num)}</text>
+      <text x="${x + 70}" y="${y + 16}" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="${c.text}">${escapeXml(p.name.slice(0, 22))}</text>
+    `;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
+    ${headerSvg}
+    ${cellsSvg}
+    <text x="${w / 2}" y="${h - 10}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#64748b">Generated from EasyEDA / LCSC Official Symbol • EE Lab Inventory</text>
+  </svg>`;
+}
+
+async function fetchEasyEdaPinoutItem(name, pkg = '', workerOrigin = '') {
+  if (!workerOrigin) return null;
+  const cands = await findBestJlcpcbComponents(name, pkg);
+  for (const cand of cands.slice(0, 2)) {
+    const sym = await fetchEasyEdaPins(cand.lcsc);
+    if (sym && sym.pins.length >= 2) {
+      const svgUrl = `${workerOrigin}/api/pinout-svg?lcsc=${encodeURIComponent(cand.lcsc)}&name=${encodeURIComponent(cand.model || name)}&pkg=${encodeURIComponent(cand.pkgSpec || pkg)}`;
+      return {
+        link: svgUrl,
+        thumb: svgUrl,
+        orig_link: svgUrl,
+        title: `${cand.model || name} Pinout Diagram (${cand.pkgSpec || sym.pins.length + '-Pin'} • EasyEDA)`,
+        source: 'easyeda-svg',
+        score: 142,
+      };
+    }
+  }
+  return null;
+}
+
+async function searchPinoutImages(name, pkg = '', workerOrigin = '') {
   const cleanName = String(name || '').trim();
   if (!cleanName) return [];
 
@@ -277,13 +509,14 @@ async function searchPinoutImages(name, pkg = '') {
     ...wpPromises,
     fetchBingPinouts(cleanName, pkg),
     fetchWikimediaPinouts(cleanName, pkg),
+    fetchEasyEdaPinoutItem(cleanName, pkg, workerOrigin),
   ]);
 
   const merged = [];
   for (const s of settled) {
-    if (s.status === 'fulfilled' && Array.isArray(s.value)) {
-      merged.push(...s.value);
-    }
+    if (s.status !== 'fulfilled') continue;
+    if (Array.isArray(s.value)) merged.push(...s.value);
+    else if (s.value && s.value.link) merged.push(s.value);
   }
 
   // Fallback nhẹ: quét lại 3 trang điện tử chính chỉ theo mã linh kiện nếu vòng 1 chưa ra ảnh pinout
@@ -309,10 +542,13 @@ async function searchPinoutImages(name, pkg = '') {
     }
   }
 
-  return Array.from(dedup.values())
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 6)
-    .map(({ link, thumb, orig_link, title, source }) => ({ link, thumb, orig_link, title, source }));
+  const sorted = Array.from(dedup.values()).sort((a, b) => b.score - a.score);
+  const top = sorted.slice(0, 6);
+  const easySvg = sorted.find((it) => it.source === 'easyeda-svg');
+  if (easySvg && !top.some((it) => it.source === 'easyeda-svg')) {
+    top[top.length - 1] = easySvg;
+  }
+  return top.map(({ link, thumb, orig_link, title, source }) => ({ link, thumb, orig_link, title, source }));
 }
 
 // ----------------------------------------------------------------------------
@@ -1305,7 +1541,39 @@ export default {
       const name = (url.searchParams.get('name') || '').trim();
       const pkg = (url.searchParams.get('pkg') || '').trim();
       if (!name) return jsonRes([]);
-      return jsonRes(await searchPinoutImages(name, pkg));
+      return jsonRes(await searchPinoutImages(name, pkg, url.origin));
+    }
+
+    if (path === '/api/pinout-svg' && request.method === 'GET') {
+      let lcsc = (url.searchParams.get('lcsc') || '').trim().toUpperCase();
+      let name = (url.searchParams.get('name') || '').trim();
+      let pkg = (url.searchParams.get('pkg') || '').trim();
+      if (!lcsc && name) {
+        const cands = await findBestJlcpcbComponents(name, pkg);
+        if (cands.length > 0) {
+          lcsc = cands[0].lcsc;
+          name = cands[0].model || name;
+          pkg = cands[0].pkgSpec || pkg;
+        }
+      }
+      const sym = lcsc ? await fetchEasyEdaPins(lcsc) : null;
+      if (!sym) {
+        return new Response('Pinout symbol not found', { status: 404, headers: CORS_HEADERS });
+      }
+      const svg = renderIcPinoutSvg({
+        title: name || sym.title,
+        pkgSpec: pkg,
+        lcsc,
+        pins: sym.pins,
+      });
+      return new Response(svg, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=86400',
+          ...CORS_HEADERS,
+        },
+      });
     }
 
     if (path === '/api/datasheet' && request.method === 'GET') {

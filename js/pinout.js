@@ -766,8 +766,8 @@
       } else if (!silent) {
         statusEl.innerHTML = `<span class="text-amber-400">Chưa tìm thấy ảnh tự động:</span>`;
         thumbsList.innerHTML = `<div class="col-span-4 p-3 bg-slate-800 border border-slate-700 rounded-lg text-slate-300 text-xs leading-relaxed">
-          <p class="font-bold text-amber-300 mb-1 flex items-center gap-1">💡 Mẹo cào ảnh cực nhạy:</p>
-          1. <b>Bật server local:</b> Nhấp đúp vào file <code>run_server.bat</code> trong thư mục để cào ảnh DuckDuckGo/Google không giới hạn.<br>
+          <p class="font-bold text-amber-300 mb-1 flex items-center gap-1">💡 Mẹo tìm / gắn ảnh Pinout nhanh:</p>
+          1. <b>Cloudflare Worker 24/7:</b> Hãy nhớ Deploy bản <code>worker.js</code> mới nhất để tự vẽ sơ đồ chân từ EasyEDA / LCSC cho cả những IC hiếm như <code>DG411, DG412...</code><br>
           2. <b>Dán trực tiếp (Ctrl + V):</b> Bấm nút <i>"Google"</i> kế bên để xem ảnh &rarr; Chuột phải <i>"Sao chép hình ảnh"</i> &rarr; Bấm vào ô Pinout rồi ấn <b>Ctrl + V</b> là ảnh tự dán vào luôn!
         </div>`;
       }

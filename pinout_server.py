@@ -245,8 +245,9 @@ _PINOUT_WP_SITES = [
     'https://deepbluembedded.com',
 ]
 _PINOUT_BAD_URL_RE = re.compile(r'\b(logo|avatar|favicon|meme|wallpaper|banner|advert|icon-?16|sprite|emoji|cat-|teams)\b', re.I)
+_PINOUT_SHOP_NOISE_RE = re.compile(r'(alicdn|aliexpress|susercontent|shopee|lazada|ebay|amazon|tokopedia|dhgate|banggood|\b\d+\s*pcs\b|lot\s+of\s+\d+)', re.I)
 _PINOUT_TRUSTED_DOMAINS_RE = re.compile(
-    r'(microcontrollerslab|how2electronics|lastminuteengineers|randomnerdtutorials|eleccircuit|solderingmind|deepbluembedded|components101|circuitdigest|electronicwings|wikimedia|wikipedia|ti\.com|espressif|allaboutcircuits|elprocus|playwithcircuit|rgelectrics|bettlink|jlcpcb)',
+    r'(microcontrollerslab|how2electronics|lastminuteengineers|randomnerdtutorials|eleccircuit|solderingmind|deepbluembedded|components101|circuitdigest|electronicwings|wikimedia|wikipedia|ti\.com|espressif|allaboutcircuits|elprocus|playwithcircuit|rgelectrics|bettlink|jlcpcb|analog\.com)',
     re.I,
 )
 _MAJOR_SEMI_BRANDS_RE = re.compile(
@@ -327,6 +328,8 @@ def _score_pinout_candidate(title, img_url, page_url, name, pkg='', require_diag
 
     if _PINOUT_TRUSTED_DOMAINS_RE.search(f"{url_str} {page_url or ''}"):
         score += 20
+    if _PINOUT_SHOP_NOISE_RE.search(f"{title or ''} {url_str} {page_url or ''}"):
+        score -= 75
     return score
 
 
@@ -466,22 +469,230 @@ def _fetch_wikimedia_pinouts(name, pkg=''):
     return out
 
 
-def search_pinout_images(name, pkg=''):
+def _find_best_jlcpcb_components(name, pkg=''):
+    try:
+        r = requests.post(
+            'https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList',
+            headers={**_PINOUT_HEADERS, 'Content-Type': 'application/json'},
+            json={'keyword': str(name or '').strip(), 'pageSize': 8, 'currentPage': 1},
+            timeout=7.5,
+        )
+        if not r.ok:
+            return []
+        items = ((r.json().get('data') or {}).get('componentPageInfo') or {}).get('list') or []
+        aliases = _build_component_aliases(name)
+        pkg_lo = str(pkg or '').lower()
+        cands = []
+        for it in items:
+            lcsc = str(it.get('componentCode') or '').strip().upper()
+            if not lcsc:
+                continue
+            model = _clean_html_text(it.get('componentModelEn') or '')
+            brand = _clean_html_text(it.get('componentBrandEn') or '')
+            pkg_spec = _clean_html_text(it.get('componentSpecificationEn') or '')
+            m_compact = re.sub(r'[^a-z0-9]', '', model.lower())
+            if not any(re.sub(r'[^a-z0-9]', '', al) in m_compact for al in aliases if re.sub(r'[^a-z0-9]', '', al)):
+                continue
+            score = 80
+            if aliases and m_compact == re.sub(r'[^a-z0-9]', '', aliases[0]):
+                score += 30
+            if _MAJOR_SEMI_BRANDS_RE.search(brand):
+                score += 30
+            pkg_target = f"{pkg_spec} {model}"
+            if re.search(r'\bdip\b', pkg_lo):
+                if re.search(r'\bdip\b', pkg_target, re.I):
+                    score += 45
+                elif re.search(r'\b(so|sop|soic|tssop|qfn)\b', pkg_target, re.I):
+                    score -= 25
+            if re.search(r'\b(smd|sop|soic)\b', pkg_lo):
+                if re.search(r'\b(so|sop|soic|tssop)\b', pkg_target, re.I):
+                    score += 45
+                elif re.search(r'\bdip\b', pkg_target, re.I):
+                    score -= 25
+            cands.append({'lcsc': lcsc, 'model': model, 'brand': brand, 'pkgSpec': pkg_spec, 'score': score})
+        return sorted(cands, key=lambda x: x['score'], reverse=True)[:3]
+    except Exception:
+        return []
+
+
+_EASYEDA_PIN_CACHE = {}
+
+
+def _fetch_easyeda_pins(lcsc_code):
+    code = str(lcsc_code or '').strip().upper()
+    if not re.match(r'^C\d+$', code):
+        return None
+    if code in _EASYEDA_PIN_CACHE:
+        return _EASYEDA_PIN_CACHE[code]
+    try:
+        r = requests.get(
+            f"https://easyeda.com/api/products/{code}/components?version=6.4.19.5",
+            headers=_PINOUT_HEADERS,
+            timeout=7.5,
+        )
+        if not r.ok:
+            return None
+        res = r.json().get('result') or {}
+        shapes = (res.get('dataStr') or {}).get('shape') or []
+        if not isinstance(shapes, list):
+            return None
+        pin_map = {}
+        for s in shapes:
+            if not isinstance(s, str) or not s.startswith('P~'):
+                continue
+            segs = s.split('^^')
+            s0 = segs[0].split('~') if len(segs) > 0 else []
+            s3 = segs[3].split('~') if len(segs) > 3 else []
+            s4 = segs[4].split('~') if len(segs) > 4 else []
+            num = _clean_html_text(s0[3] if len(s0) > 3 else (s4[4] if len(s4) > 4 else ''))
+            pname = _clean_html_text((s3[4] if len(s3) > 4 else '') or num)
+            if num and num not in pin_map:
+                pin_map[num] = {'num': num, 'name': pname or f"PIN{num}"}
+        if len(pin_map) < 2:
+            return None
+        pins = list(pin_map.values())
+        if all(p['num'].isdigit() for p in pins):
+            pins.sort(key=lambda p: int(p['num']))
+        result = {'title': _clean_html_text(res.get('title') or code), 'pins': pins}
+        _EASYEDA_PIN_CACHE[code] = result
+        return result
+    except Exception:
+        return None
+
+
+def _classify_pin_role_colors(pin_name=''):
+    u = str(pin_name or '').upper().strip()
+    if re.match(r'^(VCC|VDD|V\+|VL|AVCC|PVCC|VIN|VBUS|3V3|5V|VS)$', u) or re.match(r'^V(CC|DD)', u):
+        return '#fee2e2', '#ef4444', '#991b1b'
+    if re.match(r'^(GND|VSS|V-|VEE|AGND|PGND|DGND|COM)$', u) or re.match(r'^(GND|VSS)', u):
+        return '#e2e8f0', '#475569', '#0f172a'
+    if re.match(r'^(NC|DNC|N\.C\.)$', u):
+        return '#f1f5f9', '#94a3b8', '#64748b'
+    if re.search(r'CLK|SHCP|STCP|OE|MR|RST|EN|CS|IN\d*|TRIG|THRES|CONT|SET|RESET|SEL|A\d+$', u):
+        return '#e0f2fe', '#0284c7', '#075985'
+    return '#d1fae5', '#059669', '#065f46'
+
+
+def _render_ic_pinout_svg(title, pkg_spec, lcsc, pins):
+    w = 640
+    n = len(pins)
+    all_seq = n >= 4 and n <= 40 and n % 2 == 0 and all(p['num'] == str(idx + 1) for idx, p in enumerate(pins))
+    esc = lambda s: html.escape(str(s or ''), quote=True)
+    sub = f"{pkg_spec + ' • ' if pkg_spec else ''}{n}-Pin Top View{' • ' + lcsc if lcsc else ''}"
+    header_svg = (
+        f'<rect x="0" y="0" width="{w}" height="100%" rx="14" fill="#ffffff"/>'
+        f'<text x="{w / 2}" y="30" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0f172a">{esc(title or "IC Pinout")}</text>'
+        f'<text x="{w / 2}" y="50" text-anchor="middle" font-family="Consolas, monospace" font-size="12" fill="#475569">{esc(sub)}</text>'
+    )
+    if all_seq:
+        half = n // 2
+        row_h = 34
+        body_top = 72
+        body_h = half * row_h + 20
+        h = body_top + body_h + 34
+        body_w = 190
+        body_x = (w - body_w) // 2
+        rows_svg = []
+        for i in range(half):
+            lp = pins[i]
+            rp = pins[n - 1 - i]
+            cy = body_top + 26 + i * row_h
+            l_bg, l_bd, l_tx = _classify_pin_role_colors(lp['name'])
+            r_bg, r_bd, r_tx = _classify_pin_role_colors(rp['name'])
+            lt = lp['name'][:13] + '…' if len(lp['name']) > 14 else lp['name']
+            rt = rp['name'][:13] + '…' if len(rp['name']) > 14 else rp['name']
+            rows_svg.append(
+                f'<rect x="{body_x - 24}" y="{cy - 6}" width="24" height="12" rx="2" fill="#94a3b8"/>'
+                f'<text x="{body_x + 16}" y="{cy + 4}" text-anchor="start" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#e2e8f0">{esc(lp["num"])}</text>'
+                f'<rect x="{body_x - 186}" y="{cy - 12}" width="154" height="24" rx="6" fill="{l_bg}" stroke="{l_bd}" stroke-width="1.4"/>'
+                f'<text x="{body_x - 109}" y="{cy + 4}" text-anchor="middle" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="{l_tx}">{esc(lt)}</text>'
+                f'<rect x="{body_x + body_w}" y="{cy - 6}" width="24" height="12" rx="2" fill="#94a3b8"/>'
+                f'<text x="{body_x + body_w - 16}" y="{cy + 4}" text-anchor="end" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#e2e8f0">{esc(rp["num"])}</text>'
+                f'<rect x="{body_x + body_w + 32}" y="{cy - 12}" width="154" height="24" rx="6" fill="{r_bg}" stroke="{r_bd}" stroke-width="1.4"/>'
+                f'<text x="{body_x + body_w + 109}" y="{cy + 4}" text-anchor="middle" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="{r_tx}">{esc(rt)}</text>'
+            )
+        return (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">'
+            f'{header_svg}'
+            f'<rect x="{body_x}" y="{body_top}" width="{body_w}" height="{body_h}" rx="10" fill="#1e293b" stroke="#0f172a" stroke-width="2"/>'
+            f'<path d="M {w / 2 - 18} {body_top} A 18 14 0 0 0 {w / 2 + 18} {body_top}" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>'
+            f'<circle cx="{body_x + 18}" cy="{body_top + 14}" r="4.5" fill="#f8fafc"/>'
+            f'<text x="{w / 2}" y="{body_top + body_h / 2 + 4}" text-anchor="middle" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#64748b">{esc((title or "")[:14])}</text>'
+            f'{"".join(rows_svg)}'
+            f'<text x="{w / 2}" y="{h - 10}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#64748b">Generated from EasyEDA / LCSC Official Symbol • EE Lab Inventory</text>'
+            f'</svg>'
+        )
+
+    shown = pins[:64]
+    cols = 1 if n <= 6 else 2
+    rows = (len(shown) + cols - 1) // cols
+    start_y = 72
+    h = start_y + rows * 30 + 34
+    cells = []
+    for i, p in enumerate(shown):
+        col_i = i % cols
+        row_i = i // cols
+        x = 150 if cols == 1 else (36 if col_i == 0 else 330)
+        cw = 340 if cols == 1 else 274
+        y = start_y + row_i * 30
+        bg, bd, tx = _classify_pin_role_colors(p['name'])
+        cells.append(
+            f'<rect x="{x}" y="{y}" width="{cw}" height="24" rx="6" fill="{bg}" stroke="{bd}" stroke-width="1.3"/>'
+            f'<text x="{x + 12}" y="{y + 16}" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">#{esc(p["num"])}</text>'
+            f'<text x="{x + 70}" y="{y + 16}" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="{tx}">{esc(p["name"][:22])}</text>'
+        )
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">'
+        f'{header_svg}{"".join(cells)}'
+        f'<text x="{w / 2}" y="{h - 10}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#64748b">Generated from EasyEDA / LCSC Official Symbol • EE Lab Inventory</text>'
+        f'</svg>'
+    )
+
+
+def _fetch_easyeda_pinout_item(name, pkg='', base_origin=''):
+    if not base_origin:
+        return None
+    for cand in _find_best_jlcpcb_components(name, pkg)[:2]:
+        sym = _fetch_easyeda_pins(cand['lcsc'])
+        if sym and len(sym['pins']) >= 2:
+            model_name = cand['model'] or name
+            pkg_spec = cand['pkgSpec'] or pkg
+            svg_url = (
+                f"{base_origin}/api/pinout-svg?lcsc={urllib.parse.quote(cand['lcsc'])}"
+                f"&name={urllib.parse.quote(model_name)}&pkg={urllib.parse.quote(pkg_spec)}"
+            )
+            return {
+                'link': svg_url,
+                'thumb': svg_url,
+                'orig_link': svg_url,
+                'title': f"{model_name} Pinout Diagram ({pkg_spec or str(len(sym['pins'])) + '-Pin'} • EasyEDA)",
+                'source': 'easyeda-svg',
+                'score': 142,
+            }
+    return None
+
+
+def search_pinout_images(name, pkg='', base_origin=''):
     clean_name = str(name or '').strip()
     if not clean_name:
         return []
 
     merged = []
-    with ThreadPoolExecutor(max_workers=9) as ex:
+    with ThreadPoolExecutor(max_workers=10) as ex:
         futs = [
             ex.submit(_fetch_wp_site_pinouts, site, f"{clean_name} pinout", clean_name, pkg, False)
             for site in _PINOUT_WP_SITES
         ]
         futs.append(ex.submit(_fetch_bing_pinouts, clean_name, pkg))
         futs.append(ex.submit(_fetch_wikimedia_pinouts, clean_name, pkg))
+        futs.append(ex.submit(_fetch_easyeda_pinout_item, clean_name, pkg, base_origin))
         for fut in futs:
             try:
-                merged.extend(fut.result())
+                res = fut.result()
+                if isinstance(res, list):
+                    merged.extend(res)
+                elif isinstance(res, dict) and res.get('link'):
+                    merged.append(res)
             except Exception:
                 pass
 
@@ -503,7 +714,11 @@ def search_pinout_images(name, pkg=''):
         if key not in dedup or item['score'] > dedup[key]['score']:
             dedup[key] = item
 
-    ranked = sorted(dedup.values(), key=lambda x: x['score'], reverse=True)[:6]
+    sorted_items = sorted(dedup.values(), key=lambda x: x['score'], reverse=True)
+    ranked = sorted_items[:6]
+    easy_svg = next((it for it in sorted_items if it.get('source') == 'easyeda-svg'), None)
+    if easy_svg and not any(it.get('source') == 'easyeda-svg' for it in ranked):
+        ranked[-1] = easy_svg
     return [
         {k: it[k] for k in ('link', 'thumb', 'orig_link', 'title', 'source')}
         for it in ranked
@@ -1204,9 +1419,27 @@ def get_pinout():
     pkg = request.args.get('pkg', '').strip()
     if not name:
         return jsonify([])
-    
-    results = search_pinout_images(name, pkg)
+    base_origin = request.host_url.rstrip('/')
+    results = search_pinout_images(name, pkg, base_origin)
     return jsonify(results)
+
+
+@app.route('/api/pinout-svg')
+def get_pinout_svg():
+    lcsc = request.args.get('lcsc', '').strip().upper()
+    name = request.args.get('name', '').strip()
+    pkg = request.args.get('pkg', '').strip()
+    if not lcsc and name:
+        cands = _find_best_jlcpcb_components(name, pkg)
+        if cands:
+            lcsc = cands[0]['lcsc']
+            name = cands[0]['model'] or name
+            pkg = cands[0]['pkgSpec'] or pkg
+    sym = _fetch_easyeda_pins(lcsc) if lcsc else None
+    if not sym:
+        return Response('Pinout symbol not found', status=404)
+    svg = _render_ic_pinout_svg(name or sym['title'], pkg, lcsc, sym['pins'])
+    return Response(svg, mimetype='image/svg+xml', headers={'Cache-Control': 'public, max-age=86400'})
 
 
 @app.route('/api/datasheet')
