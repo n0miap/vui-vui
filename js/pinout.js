@@ -324,13 +324,39 @@
       testPinoutServerConnection();
     }
 
+    function updateServerTypeBadge(serverUrl) {
+      const badge = document.getElementById('currentServerTypeBadge');
+      if (!badge) return;
+      if (!serverUrl) {
+        badge.textContent = 'Chưa thiết lập';
+        badge.className = 'text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded font-mono';
+      } else if (serverUrl.includes('localhost') || serverUrl.includes('127.0.0.1')) {
+        badge.textContent = 'Laptop (Local)';
+        badge.className = 'text-[10px] text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono';
+      } else if (serverUrl.includes('workers.dev')) {
+        badge.textContent = 'Cloudflare Worker 24/7';
+        badge.className = 'text-[10px] text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono';
+      } else if (serverUrl.includes('trycloudflare.com')) {
+        badge.textContent = 'Cloudflare HTTPS';
+        badge.className = 'text-[10px] text-amber-300 bg-amber-500/20 px-1.5 py-0.5 rounded font-mono';
+      } else {
+        badge.textContent = 'Custom URL';
+        badge.className = 'text-[10px] text-purple-300 bg-purple-500/20 px-1.5 py-0.5 rounded font-mono';
+      }
+    }
+
     async function testPinoutServerConnection() {
+      const typed = (document.getElementById('pinoutServerUrlInput')?.value || '').trim().replace(/\/$/, '');
+      const testUrl = typed || pinoutServerUrl;
+      updateServerTypeBadge(testUrl);
       const statusEl = document.getElementById('pinoutServerStatus');
-      statusEl.textContent = 'Đang kiểm tra kết nối tới ' + pinoutServerUrl + '...';
+      statusEl.textContent = 'Đang kiểm tra kết nối tới ' + testUrl + '...';
       statusEl.className = 'text-[11px] text-center mt-1.5 text-sky-400 font-medium';
       try {
-        const res = await fetch(pinoutServerUrl + '/health', { method: 'GET' });
+        const res = await fetch(testUrl + '/health', { method: 'GET' });
         if (res.ok) {
+          pinoutServerUrl = testUrl;
+          localStorage.setItem('ee_pinout_server_url', testUrl);
           statusEl.textContent = '✓ Kết nối thành công! Server đang hoạt động tốt.';
           statusEl.className = 'text-[11px] text-center mt-1.5 text-emerald-400 font-medium';
         } else {
@@ -339,17 +365,17 @@
         }
       } catch (err) {
         const refUrl = await refreshTunnelUrlFromFirebase();
-        if (refUrl) {
+        if (refUrl && (!typed || typed === refUrl)) {
           try {
-            const res2 = await fetch(pinoutServerUrl + '/health', { method: 'GET' });
+            const res2 = await fetch(refUrl + '/health', { method: 'GET' });
             if (res2.ok) {
-              statusEl.textContent = '✓ Đã tự động kết nối qua Cloudflare: ' + refUrl;
+              statusEl.textContent = '✓ Đã tự động kết nối qua Cloud: ' + refUrl;
               statusEl.className = 'text-[11px] text-center mt-1.5 text-emerald-400 font-medium';
               return;
             }
           } catch(e2) {}
         }
-        statusEl.textContent = '✕ Chưa kết nối được. Hãy chắc chắn Server đang bật trên máy tính!';
+        statusEl.textContent = '✕ Chưa kết nối được. Kiểm tra lại URL hoặc CORS trên Worker/Server!';
         statusEl.className = 'text-[11px] text-center mt-1.5 text-rose-400 font-medium';
       }
     }
