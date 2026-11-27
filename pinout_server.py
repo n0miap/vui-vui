@@ -1034,86 +1034,291 @@ def api_delete_ai_cache():
 
 
 
+_GEMINI_ACTIVE_MODELS = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-4-hydrogen',
+    'gemma-4-26b-a4b-it',
+]
+_GEMINI_DEPRECATED_RE = re.compile(r'^gemini-(?:1\.5|2\.0|2\.5)-', re.I)
+
+
+def _normalize_gemini_model(raw_model=''):
+    m = re.sub(r'^models/', '', str(raw_model or '').strip(), flags=re.I)
+    if not m or _GEMINI_DEPRECATED_RE.match(m):
+        return 'gemini-3.5-flash-lite'
+    return m
+
+
+def _get_gemini_candidate_models(preferred_model=''):
+    primary = _normalize_gemini_model(preferred_model)
+    out = []
+    for m in [primary, *_GEMINI_ACTIVE_MODELS]:
+        if m not in out:
+            out.append(m)
+    return out
+
+
+def _ai_component_prompt(name):
+    return f'Mã: "{name}". JSON: {{"desc":"<chức năng tiếng Việt <=60 ký tự>","pkg":"<kiểu chân>","cat":"<Logic IC|Analog / Op-Amp|MCU / Board|Cảm biến / Module|Công suất|Điện trở|Tụ điện|Diode / Transistor|Thụ động / Khác>","sub":"<nhóm con nếu có>"}}'
+
+
+def _parse_ai_json_safe(raw_text=''):
+    cleaned = re.sub(r'```json|```', '', str(raw_text or ''), flags=re.I).strip()
+    m_json = re.search(r'(\{[\s\S]*\})', cleaned)
+    if m_json:
+        cleaned = m_json.group(1)
+    return json.loads(cleaned)
+
+
+def _extract_gemini_interaction_text(data):
+    if not isinstance(data, dict):
+        return ''
+    steps = data.get('steps')
+    if isinstance(steps, list):
+        parts = []
+        for step in steps:
+            if isinstance(step, dict) and step.get('type') == 'model_output' and isinstance(step.get('content'), list):
+                for item in step['content']:
+                    if isinstance(item, dict) and item.get('type') == 'text' and isinstance(item.get('text'), str):
+                        parts.append(item['text'])
+        if parts:
+            return '\n'.join(parts).strip()
+    outputs = data.get('outputs')
+    if isinstance(outputs, list):
+        parts = [item['text'] for item in outputs if isinstance(item, dict) and item.get('type') == 'text' and isinstance(item.get('text'), str)]
+        if parts:
+            return '\n'.join(parts).strip()
+    return ''
+
+
+def _call_gemini_interactions(name, gemini_api_key, preferred_model=''):
+    prompt = _ai_component_prompt(name)
+    candidates = _get_gemini_candidate_models(preferred_model)
+    last_err = ''
+    rate_limited_models = []
+
+    for model in candidates:
+        is_gemma = bool(re.match(r'^gemma-', model, re.I))
+        gen_cfg = {
+            'temperature': 0.1,
+            'max_output_tokens': 300,
+        }
+        if not is_gemma:
+            gen_cfg['thinking_level'] = 'low' if 'hydrogen' in model.lower() else 'minimal'
+
+        payload = {
+            'model': model,
+            'system_instruction': 'Kỹ sư điện tử. Trả JSON thuần túy, ngắn gọn tiếng Việt.',
+            'input': prompt,
+            'generation_config': gen_cfg,
+            'store': False,
+        }
+        if not is_gemma:
+            payload['response_format'] = {
+                'type': 'text',
+                'mime_type': 'application/json',
+                'schema': {
+                    'type': 'object',
+                    'properties': {
+                        'desc': {'type': 'string'},
+                        'pkg': {'type': 'string'},
+                        'cat': {'type': 'string'},
+                        'sub': {'type': 'string'},
+                    },
+                    'required': ['desc', 'pkg', 'cat'],
+                },
+            }
+
+        try:
+            r = requests.post(
+                'https://generativelanguage.googleapis.com/v1/interactions',
+                headers={
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': gemini_api_key,
+                },
+                json=payload,
+                timeout=25,
+            )
+            if r.ok:
+                raw_text = _extract_gemini_interaction_text(r.json())
+                parsed = _parse_ai_json_safe(raw_text)
+                return {
+                    'ok': True,
+                    'desc': parsed.get('desc', ''),
+                    'pkg': parsed.get('pkg', ''),
+                    'category': parsed.get('cat', parsed.get('category', '')),
+                    'subCategory': parsed.get('sub', parsed.get('subCategory', '')),
+                    'modelUsed': model,
+                    'cached': False,
+                    'provider': 'gemini',
+                    'rotatedFrom': model if model != candidates[0] else '',
+                    'rateLimitedModels': rate_limited_models,
+                }
+
+            err_msg = f'HTTP {r.status_code}'
+            try:
+                err_msg = r.json().get('error', {}).get('message') or err_msg
+            except Exception:
+                if r.text:
+                    err_msg = r.text[:220]
+            last_err = f'{model}: {err_msg}'
+            if r.status_code in (401, 403):
+                return {'ok': False, 'message': f'Gemini API Key không hợp lệ ({err_msg})', 'rateLimitedModels': rate_limited_models}
+            if r.status_code in (429, 503):
+                rate_limited_models.append(model)
+                continue
+            if r.status_code in (400, 404):
+                continue
+        except Exception as e:
+            last_err = f'{model}: {e}'
+
+    return {
+        'ok': False,
+        'message': last_err or 'Tất cả model Gemini đang bận hoặc hết hạn mức',
+        'rateLimitedModels': rate_limited_models,
+    }
+
+
+def _call_openai_overview(name, api_key, base_url, model):
+    prompt = _ai_component_prompt(name)
+    clean_base = (base_url or 'https://api.openai.com/v1').strip().rstrip('/')
+    clean_model = (model or 'luna-6.0').strip() or 'luna-6.0'
+    headers = {'Content-Type': 'application/json'}
+    if api_key:
+        headers['Authorization'] = f'Bearer {api_key}'
+    r = requests.post(
+        f'{clean_base}/chat/completions',
+        headers=headers,
+        json={
+            'model': clean_model,
+            'messages': [
+                {'role': 'system', 'content': 'Kỹ sư điện tử. Trả JSON thuần túy.'},
+                {'role': 'user', 'content': prompt},
+            ],
+            'temperature': 0.1,
+            'max_tokens': 120,
+        },
+        timeout=35,
+    )
+    if not r.ok:
+        msg = f'HTTP {r.status_code}'
+        try:
+            msg = r.json().get('error', {}).get('message') or msg
+        except Exception:
+            if r.text:
+                msg = r.text[:220]
+        return {'ok': False, 'message': msg, 'modelUsed': clean_model}
+
+    raw_text = r.json().get('choices', [{}])[0].get('message', {}).get('content', '')
+    parsed = _parse_ai_json_safe(raw_text)
+    return {
+        'ok': True,
+        'desc': parsed.get('desc', ''),
+        'pkg': parsed.get('pkg', ''),
+        'category': parsed.get('cat', parsed.get('category', '')),
+        'subCategory': parsed.get('sub', parsed.get('subCategory', '')),
+        'modelUsed': clean_model,
+        'cached': False,
+        'provider': 'openai',
+    }
+
+
+@app.route('/api/ai/gemini-models', methods=['POST'])
+def api_gemini_models():
+    data = request.get_json(silent=True) or {}
+    api_key = (data.get('apiKey') or '').strip()
+    if not api_key:
+        return jsonify({'ok': False, 'message': 'Thiếu Gemini API Key'}), 400
+    try:
+        r = requests.get(
+            'https://generativelanguage.googleapis.com/v1/models?pageSize=100',
+            headers={'x-goog-api-key': api_key},
+            timeout=10,
+        )
+        if not r.ok:
+            return jsonify({'ok': False, 'message': r.text[:220] or f'HTTP {r.status_code}'}), r.status_code
+        models = []
+        for m in r.json().get('models', []):
+            mid = re.sub(r'^models/', '', str(m.get('name') or ''), flags=re.I)
+            if mid and not _GEMINI_DEPRECATED_RE.match(mid) and re.match(r'^(gemini-[34]|gemma-[34])', mid, re.I) and not re.search(r'embedding|tts|image|omni|transcribe|live', mid, re.I):
+                models.append(mid)
+        return jsonify({'ok': True, 'models': models, 'recommended': _GEMINI_ACTIVE_MODELS})
+    except Exception as e:
+        return jsonify({'ok': False, 'message': str(e)}), 500
+
+
 @app.route('/api/ai/overview', methods=['POST'])
 def api_ai_overview():
     data = request.get_json(silent=True) or {}
-    name = data.get('name', '').strip()
-    api_key = data.get('apiKey', '').strip()
+    name = (data.get('name') or '').strip()
+    skip_cache = bool(data.get('skipCache'))
+    provider = (data.get('provider') or 'auto').strip().lower()
+    gemini_key = (data.get('geminiApiKey') or '').strip()
+    gemini_model = (data.get('geminiModel') or '').strip()
+    openai_key = (data.get('openaiApiKey') or data.get('apiKey') or '').strip()
 
     if not name:
         return jsonify({'ok': False, 'message': 'Chưa có tên linh kiện'}), 400
 
     clean_key = name.upper()
-    existing_cache = load_ai_cache_dict()
-    if clean_key in existing_cache:
-        c = existing_cache[clean_key]
-        print(f"[+] Cache HIT cho {clean_key} (0 token)")
-        return jsonify({
-            'ok': True,
-            'desc': c.get('desc', ''),
-            'pkg': c.get('pkg', ''),
-            'category': c.get('cat', ''),
-            'subCategory': c.get('subCat', ''),
-            'modelUsed': 'Bộ nhớ cache nội bộ (0 token)',
-            'cached': True,
-            'provider': 'openai'
-        })
-
-    # Prompt sieu ngan toi uu token cho Luna 6.0 / ChatGPT
-    prompt = f'Mã: "{name}". JSON: {{"desc":"<chức năng tiếng Việt <=60 ký tự>","pkg":"<kiểu chân>","cat":"<Logic IC|Analog / Op-Amp|MCU / Board|Cảm biến / Module|Công suất|Điện trở|Tụ điện|Diode / Transistor|Thụ động / Khác>","sub":"<nhóm con nếu có>"}}'
-
-    base_url = data.get('baseUrl', 'https://api.openai.com/v1').strip().rstrip('/')
-    model = data.get('model', 'luna-6.0').strip() or 'luna-6.0'
-    endpoint = f"{base_url}/chat/completions"
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": "Kỹ sư điện tử. Trả JSON thuần túy."},
-            {"role": "user", "content": prompt}
-        ],
-        "temperature": 0.1,
-        "max_tokens": 120
-    }
-    headers = {
-        "Content-Type": "application/json"
-    }
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-
-    try:
-        req = urllib.request.Request(
-            endpoint,
-            data=json.dumps(payload).encode('utf-8'),
-            headers=headers
-        )
-        with urllib.request.urlopen(req, timeout=35) as resp:
-            res_data = json.loads(resp.read().decode('utf-8', errors='ignore'))
-            raw_text = res_data.get('choices', [{}])[0].get('message', {}).get('content', '')
-            clean_json = re.sub(r'```json|```', '', raw_text).strip()
-            m_json = re.search(r'(\{[\s\S]*?\})', clean_json)
-            if m_json:
-                clean_json = m_json.group(1)
-            parsed = json.loads(clean_json)
-
-            res_obj = {
+    if not skip_cache:
+        existing_cache = load_ai_cache_dict()
+        if clean_key in existing_cache:
+            c = existing_cache[clean_key]
+            print(f"[+] Cache HIT cho {clean_key} (0 token)")
+            return jsonify({
                 'ok': True,
-                'desc': parsed.get('desc', ''),
-                'pkg': parsed.get('pkg', ''),
-                'category': parsed.get('cat', parsed.get('category', '')),
-                'subCategory': parsed.get('sub', parsed.get('subCategory', '')),
-                'modelUsed': model,
-                'cached': False,
-                'provider': 'openai'
-            }
+                'desc': c.get('desc', ''),
+                'pkg': c.get('pkg', ''),
+                'category': c.get('cat', ''),
+                'subCategory': c.get('subCat', ''),
+                'modelUsed': 'Bộ nhớ cache nội bộ (0 token)',
+                'cached': True,
+                'provider': 'cache',
+            })
 
-            # Luu ngay vao ai_cache.js de lan sau khong can hoi lai
-            if res_obj['desc']:
-                save_single_ai_cache_entry(name, res_obj)
+    try_gemini = provider in ('gemini', 'auto') and bool(gemini_key)
+    try_openai = provider in ('openai', 'auto') and bool(openai_key)
+    gemini_err = ''
+    rate_limited_models = []
 
-            return jsonify(res_obj)
-    except Exception as e:
-        err_body = getattr(e, 'read', lambda: b'')().decode('utf-8', errors='ignore')
-        return jsonify({'ok': False, 'message': err_body or str(e)}), 500
+    if try_gemini:
+        g_res = _call_gemini_interactions(name, gemini_key, gemini_model)
+        rate_limited_models = g_res.get('rateLimitedModels') or []
+        if g_res.get('ok'):
+            if g_res.get('desc'):
+                save_single_ai_cache_entry(name, g_res)
+            return jsonify(g_res)
+        gemini_err = g_res.get('message') or 'Gemini không phản hồi'
+        if provider == 'gemini':
+            return jsonify({'ok': False, 'message': gemini_err, 'rateLimitedModels': rate_limited_models}), 500
+    elif provider == 'gemini':
+        return jsonify({'ok': False, 'message': 'Chưa có Gemini API Key'}), 400
+
+    if try_openai:
+        try:
+            o_res = _call_openai_overview(name, openai_key, data.get('baseUrl', ''), data.get('model', ''))
+            if o_res.get('ok'):
+                if gemini_err:
+                    o_res['fallbackFrom'] = f'gemini ({gemini_err})'
+                if rate_limited_models:
+                    o_res['rateLimitedModels'] = rate_limited_models
+                if o_res.get('desc'):
+                    save_single_ai_cache_entry(name, o_res)
+                return jsonify(o_res)
+            msg = o_res.get('message') or 'ChatGPT/Luna lỗi'
+            combined = f'Gemini lỗi ({gemini_err}) | ChatGPT/Luna lỗi ({msg})' if gemini_err else msg
+            return jsonify({'ok': False, 'message': combined, 'rateLimitedModels': rate_limited_models}), 500
+        except Exception as e:
+            combined = f'Gemini lỗi ({gemini_err}) | ChatGPT/Luna lỗi ({e})' if gemini_err else str(e)
+            return jsonify({'ok': False, 'message': combined, 'rateLimitedModels': rate_limited_models}), 500
+
+    return jsonify({
+        'ok': False,
+        'message': gemini_err or 'Chưa cấu hình API Key cho Gemini hoặc ChatGPT/Luna',
+        'rateLimitedModels': rate_limited_models,
+    }), 400
 
 # ================= 3. TIM KIEM SAN PHAM & GIA CHINH XAC 4 SHOP (TUYET NGA, HSHOP, CAKA, SHOPEE) =================
 _MODULE_HINT_RE = re.compile(

@@ -1,10 +1,25 @@
 // =========================================================================
-// AI OVERVIEW SERVICE FOR EE LAB INVENTORY (OPENAI / CHATGPT / LUNA 6.0)
-// TẦNG 2: TỰ ĐỘNG TÓM TẮT CHỨC NĂNG LINH KIỆN & LƯU BỘ NHỚ CACHE (0 TOKEN)
+// AI OVERVIEW SERVICE FOR EE LAB INVENTORY
+// PRIORITY 1: GOOGLE GEMINI API (INTERACTIONS v1 + XOAY MODEL CHỐNG 429)
+// PRIORITY 2: OPENAI / CHATGPT / LUNA 6.0 (TỰ ĐỘNG DỰ PHÒNG KHI GEMINI BẬN)
+// TẦNG 0: BỘ NHỚ CACHE VĨNH VIỄN (0 TOKEN, 0MS)
 // =========================================================================
+
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+  'gemma-4-26b-a4b-it',
+];
+const GEMINI_DEPRECATED_RE = /^gemini-(?:1\.5|2\.0|2\.5)-/i;
+const GEMINI_MIN_INTERVAL_MS = 2200;
 
 const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_OPENAI_MODEL = 'luna-6.0';
+
+const _aiInFlightRequests = new Map();
+let _lastGeminiCallTs = 0;
 
 // ================= 1. QUẢN LÝ BỘ NHỚ ĐỆM (AI KNOWLEDGE CACHE) =================
 // Dữ liệu được nạp từ js/ai_cache.js + localStorage và tự động đồng bộ
@@ -222,7 +237,84 @@ function exportAiCacheToFile() {
   a.click();
 }
 
-// ================= 2. CẤU HÌNH OPENAI / CHATGPT / LUNA 6.0 =================
+// ================= 2. CẤU HÌNH GEMINI (ƯU TIÊN 1) & CHATGPT/LUNA (ƯU TIÊN 2) =================
+function normalizeGeminiModel(rawModel) {
+  const m = String(rawModel || '').trim().replace(/^models\//i, '');
+  if (!m || GEMINI_DEPRECATED_RE.test(m)) return DEFAULT_GEMINI_MODEL;
+  return m;
+}
+
+function getGeminiApiKey() {
+  return (localStorage.getItem('ee_gemini_api_key') || '').trim();
+}
+
+function setGeminiApiKey(key) {
+  if (key && key.trim()) {
+    localStorage.setItem('ee_gemini_api_key', key.trim());
+  } else {
+    localStorage.removeItem('ee_gemini_api_key');
+  }
+}
+
+function getGeminiModel() {
+  const raw = (localStorage.getItem('ee_gemini_model') || '').trim();
+  const normalized = normalizeGeminiModel(raw);
+  if (raw && raw !== normalized) {
+    localStorage.setItem('ee_gemini_model', normalized);
+  }
+  return normalized;
+}
+
+function setGeminiModel(model) {
+  localStorage.setItem('ee_gemini_model', normalizeGeminiModel(model));
+}
+
+function getAiAutoFallback() {
+  return localStorage.getItem('ee_ai_auto_fallback') !== 'false';
+}
+
+function setAiAutoFallback(enabled) {
+  localStorage.setItem('ee_ai_auto_fallback', enabled ? 'true' : 'false');
+}
+
+function getGeminiCooldowns() {
+  try {
+    return JSON.parse(sessionStorage.getItem('ee_gemini_cooldowns') || '{}') || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function markGeminiModelCooldown(model, isDailyLimit = false) {
+  if (!model) return;
+  try {
+    const map = getGeminiCooldowns();
+    const durationMs = isDailyLimit ? 15 * 60 * 1000 : 65 * 1000;
+    map[model] = Date.now() + durationMs;
+    sessionStorage.setItem('ee_gemini_cooldowns', JSON.stringify(map));
+  } catch (_) {}
+}
+
+function isGeminiModelCoolingDown(model) {
+  const map = getGeminiCooldowns();
+  const until = Number(map[model] || 0);
+  return until > Date.now();
+}
+
+function clearGeminiCooldowns() {
+  try {
+    sessionStorage.removeItem('ee_gemini_cooldowns');
+  } catch (_) {}
+}
+
+async function waitForGeminiPacer() {
+  const elapsed = Date.now() - _lastGeminiCallTs;
+  if (_lastGeminiCallTs > 0 && elapsed < GEMINI_MIN_INTERVAL_MS) {
+    await new Promise((r) => setTimeout(r, GEMINI_MIN_INTERVAL_MS - elapsed));
+  }
+  _lastGeminiCallTs = Date.now();
+}
+
 function getOpenAiApiKey() {
   return (localStorage.getItem('ee_openai_api_key') || '').trim();
 }
@@ -253,7 +345,7 @@ function setOpenAiModel(model) {
 
 function getActiveServerUrl() {
   if (typeof pinoutServerUrl !== 'undefined' && pinoutServerUrl) {
-    return pinoutServerUrl;
+    return String(pinoutServerUrl).trim().replace(/\/+$/, '');
   }
   if (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
     return '';
@@ -261,7 +353,31 @@ function getActiveServerUrl() {
   return null;
 }
 
-// PROMPT SIÊU NGẮN TỐI ƯU HÓA TOKEN (TIẾT KIỆM >70% TOKEN CHO LUNA 6.0 / CHATGPT)
+function extractGeminiInteractionText(data) {
+  if (!data || typeof data !== 'object') return '';
+  if (Array.isArray(data.steps)) {
+    const parts = [];
+    for (const step of data.steps) {
+      if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+        for (const item of step.content) {
+          if (item && item.type === 'text' && typeof item.text === 'string') {
+            parts.push(item.text);
+          }
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join('\n').trim();
+  }
+  if (Array.isArray(data.outputs)) {
+    const parts = data.outputs
+      .filter((item) => item && item.type === 'text' && typeof item.text === 'string')
+      .map((item) => item.text);
+    if (parts.length > 0) return parts.join('\n').trim();
+  }
+  return '';
+}
+
+// PROMPT SIÊU NGẮN TỐI ƯU HÓA TOKEN
 function getAiComponentPrompt(rawName) {
   return `Mã: "${rawName}". JSON: {"desc":"<chức năng tiếng Việt <=60 ký tự>","pkg":"<kiểu chân>","cat":"<Logic IC|Analog / Op-Amp|MCU / Board|Cảm biến / Module|Công suất|Điện trở|Tụ điện|Diode / Transistor|Thụ động / Khác>","sub":"<nhóm con nếu có>"}`;
 }
@@ -283,24 +399,198 @@ function parseAiJsonResponse(rawText) {
   return null;
 }
 
-// ================= 3. GỌI OPENAI / CHATGPT / LUNA 6.0 =================
-async function fetchOpenAiOverview(rawName) {
+// ================= 3. GỌI GEMINI (PRIORITY 1) & OPENAI/CHATGPT (PRIORITY 2) =================
+async function fetchGeminiOverview(rawName, options = {}) {
   if (!rawName) return { ok: false, error: 'NO_NAME', message: 'Chưa có tên linh kiện' };
+  const skipCache = !!options.skipCache;
+
+  if (!skipCache) {
+    const cached = lookupAiCache(rawName);
+    if (cached && cached.desc) {
+      return {
+        ok: true,
+        desc: cached.desc,
+        pkg: cached.pkg || '',
+        category: cached.cat || cached.category || '',
+        subCategory: cached.subCat || cached.subCategory || '',
+        modelUsed: 'Bộ nhớ cache nội bộ (0 token)',
+        cached: true,
+        provider: 'cache',
+      };
+    }
+  }
+
+  const geminiKey = getGeminiApiKey();
+  if (!geminiKey) {
+    return { ok: false, error: 'NO_KEY', message: 'Chưa cài đặt Gemini API Key' };
+  }
+
+  const primaryModel = getGeminiModel();
+  const allCandidates = Array.from(new Set([primaryModel, ...GEMINI_FALLBACK_MODELS]));
+  const availableModels = allCandidates.filter((m) => !isGeminiModelCoolingDown(m));
+  if (availableModels.length === 0) {
+    return {
+      ok: false,
+      error: 'RATE_LIMIT',
+      message: 'Các model Gemini đang tạm nghỉ để tránh vượt hạn mức (429)',
+    };
+  }
+
+  await waitForGeminiPacer();
+
+  // 1. Thử qua Server / Cloudflare Worker (ẩn browser CORS & đồng bộ Firebase aiCache)
+  const serverUrl = getActiveServerUrl();
+  if (serverUrl !== null) {
+    try {
+      const pRes = await fetch(`${serverUrl}/api/ai/overview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: 'gemini',
+          name: rawName,
+          geminiApiKey: geminiKey,
+          geminiModel: availableModels[0],
+          skipCache,
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const pData = await pRes.json().catch(() => null);
+      if (pData && Array.isArray(pData.rateLimitedModels)) {
+        pData.rateLimitedModels.forEach((m) => markGeminiModelCooldown(m, false));
+      }
+      if (pRes.ok && pData && pData.ok) {
+        if (pData.desc) saveToAiCache(rawName, { ...pData, source: 'gemini' });
+        return pData;
+      }
+      if (pData && pData.message && /429|quota|exhausted/i.test(pData.message)) {
+        return { ok: false, error: 'RATE_LIMIT', message: pData.message };
+      }
+    } catch (e) {
+      console.warn('Proxy Gemini không phản hồi, gọi trực tiếp Interactions API:', e);
+    }
+  }
+
+  // 2. Gọi trực tiếp Gemini Interactions API v1 (hỗ trợ xoay model tự động khi gặp 429)
+  const prompt = getAiComponentPrompt(rawName);
+  let lastErr = '';
+
+  for (const model of availableModels) {
+    const isGemma = /^gemma-/i.test(model);
+    const generationConfig = {
+      temperature: 0.1,
+      max_output_tokens: 300,
+    };
+    if (!isGemma) {
+      generationConfig.thinking_level = /hydrogen/i.test(model) ? 'low' : 'minimal';
+    }
+
+    const body = {
+      model,
+      system_instruction: 'Kỹ sư điện tử. Trả JSON thuần túy, ngắn gọn tiếng Việt.',
+      input: prompt,
+      generation_config: generationConfig,
+      store: false,
+    };
+    if (!isGemma) {
+      body.response_format = {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            desc: { type: 'string' },
+            pkg: { type: 'string' },
+            cat: { type: 'string' },
+            sub: { type: 'string' },
+          },
+          required: ['desc', 'pkg', 'cat'],
+        },
+      };
+    }
+
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1/interactions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': geminiKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const rawText = extractGeminiInteractionText(data);
+        const parsed = parseAiJsonResponse(rawText);
+        if (!parsed) {
+          lastErr = `${model}: Không đọc được JSON từ Gemini`;
+          continue;
+        }
+        const result = {
+          ok: true,
+          desc: parsed.desc || '',
+          pkg: parsed.pkg || '',
+          category: parsed.cat || parsed.category || '',
+          subCategory: parsed.sub || parsed.subCategory || '',
+          modelUsed: model,
+          cached: false,
+          provider: 'gemini',
+          rotatedFrom: model !== availableModels[0] ? availableModels[0] : '',
+        };
+        if (result.desc) {
+          saveToAiCache(rawName, { ...result, source: 'gemini' });
+        }
+        return result;
+      }
+
+      const errJson = await res.json().catch(() => null);
+      const errMsg = errJson?.error?.message || `HTTP ${res.status}`;
+      lastErr = `${model}: ${errMsg}`;
+
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, error: 'INVALID_KEY', message: `Gemini API Key không hợp lệ (${errMsg})`, modelUsed: model };
+      }
+      if (res.status === 429 || res.status === 503) {
+        const isDaily = /day|daily|rpd|per\s*day/i.test(errMsg);
+        markGeminiModelCooldown(model, isDaily);
+        continue;
+      }
+      if (res.status === 400 || res.status === 404) {
+        continue;
+      }
+    } catch (err) {
+      lastErr = `${model}: ${err.message || err}`;
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'GEMINI_FAILED',
+    message: lastErr || 'Gemini đang bận hoặc hết hạn mức miễn phí',
+  };
+}
+
+async function fetchOpenAiOverview(rawName, options = {}) {
+  if (!rawName) return { ok: false, error: 'NO_NAME', message: 'Chưa có tên linh kiện' };
+  const skipCache = !!options.skipCache;
 
   // BƯỚC 1: KIỂM TRA BỘ NHỚ CACHE TRƯỚC TIÊN (0 TOKEN, 0MS!)
-  const cached = lookupAiCache(rawName);
-  if (cached && cached.desc) {
-    console.log(`[AI Cache] Tìm thấy trong bộ nhớ cache cho "${rawName}" (0 token)`);
-    return {
-      ok: true,
-      desc: cached.desc,
-      pkg: cached.pkg || '',
-      category: cached.cat || cached.category || '',
-      subCategory: cached.subCat || cached.subCategory || '',
-      modelUsed: 'Bộ nhớ cache nội bộ (0 token)',
-      cached: true,
-      provider: 'openai'
-    };
+  if (!skipCache) {
+    const cached = lookupAiCache(rawName);
+    if (cached && cached.desc) {
+      console.log(`[AI Cache] Tìm thấy trong bộ nhớ cache cho "${rawName}" (0 token)`);
+      return {
+        ok: true,
+        desc: cached.desc,
+        pkg: cached.pkg || '',
+        category: cached.cat || cached.category || '',
+        subCategory: cached.subCat || cached.subCategory || '',
+        modelUsed: 'Bộ nhớ cache nội bộ (0 token)',
+        cached: true,
+        provider: 'openai'
+      };
+    }
   }
 
   const apiKey = getOpenAiApiKey();
@@ -312,7 +602,7 @@ async function fetchOpenAiOverview(rawName) {
   const model = getOpenAiModel() || DEFAULT_OPENAI_MODEL;
   const prompt = getAiComponentPrompt(rawName);
 
-  // BƯỚC 2: Thử qua Python server nếu có (Bypass CORS, tự lưu file ai_cache.js)
+  // BƯỚC 2: Thử qua Python server / Worker nếu có
   const serverUrl = getActiveServerUrl();
   if (serverUrl !== null) {
     try {
@@ -323,21 +613,22 @@ async function fetchOpenAiOverview(rawName) {
           provider: 'openai',
           name: rawName,
           apiKey: apiKey,
+          openaiApiKey: apiKey,
           baseUrl: baseUrl,
-          model: model
+          model: model,
+          skipCache,
         }),
         signal: AbortSignal.timeout(35000)
       });
       if (pRes.ok) {
         const pData = await pRes.json();
         if (pData && pData.ok) {
-          // Lưu vào cache trình duyệt
-          saveToAiCache(rawName, pData);
+          saveToAiCache(rawName, { ...pData, source: 'openai' });
           return pData;
         }
       }
     } catch(e) {
-      console.warn('Proxy qua Python server không phản hồi, gọi trực tiếp endpoint:', e);
+      console.warn('Proxy qua server không phản hồi, gọi trực tiếp endpoint:', e);
     }
   }
 
@@ -391,9 +682,8 @@ async function fetchOpenAiOverview(rawName) {
       provider: 'openai'
     };
 
-    // Tự động lưu vào bộ nhớ cache vĩnh viễn
     if (result.desc) {
-      saveToAiCache(rawName, result);
+      saveToAiCache(rawName, { ...result, source: 'openai' });
     }
 
     return result;
@@ -402,18 +692,123 @@ async function fetchOpenAiOverview(rawName) {
   }
 }
 
-// HÀM ĐIỀU PHỐI CHÍNH
-async function fetchAiComponentOverview(rawName) {
-  return await fetchOpenAiOverview(rawName);
+// HÀM ĐIỀU PHỐI CHÍNH: CACHE -> PRIORITY 1 (GEMINI) -> PRIORITY 2 (CHATGPT/LUNA)
+async function fetchAiComponentOverview(rawName, options = {}) {
+  if (!rawName) return { ok: false, error: 'NO_NAME', message: 'Chưa có tên linh kiện' };
+  const skipCache = !!options.skipCache;
+
+  // TẦNG 0: Kiểm tra bộ nhớ cache trước (0 token, 0ms)
+  if (!skipCache) {
+    const cached = lookupAiCache(rawName);
+    if (cached && cached.desc) {
+      return {
+        ok: true,
+        desc: cached.desc,
+        pkg: cached.pkg || '',
+        category: cached.cat || cached.category || '',
+        subCategory: cached.subCat || cached.subCategory || '',
+        modelUsed: 'Bộ nhớ cache nội bộ (0 token)',
+        cached: true,
+        provider: 'cache',
+      };
+    }
+  }
+
+  const dedupKey = cleanAiCacheKey(rawName) || rawName.toUpperCase();
+  if (!skipCache && _aiInFlightRequests.has(dedupKey)) {
+    return await _aiInFlightRequests.get(dedupKey);
+  }
+
+  const runner = (async () => {
+    const hasGemini = !!getGeminiApiKey();
+    const hasOpenAi = !!getOpenAiApiKey();
+    let geminiErr = '';
+
+    // ƯU TIÊN #1: GOOGLE GEMINI API (xoay model chống 429)
+    if (hasGemini) {
+      const gRes = await fetchGeminiOverview(rawName, options);
+      if (gRes && gRes.ok) return gRes;
+      geminiErr = gRes?.message || 'Gemini không phản hồi';
+    }
+
+    // ƯU TIÊN #2: CHATGPT / OPENAI / LUNA 6.0 (dự phòng hoặc khi chưa có key Gemini)
+    if (hasOpenAi && (!hasGemini || getAiAutoFallback())) {
+      const oRes = await fetchOpenAiOverview(rawName, options);
+      if (oRes && oRes.ok) {
+        if (geminiErr) oRes.fallbackFrom = `Gemini (${geminiErr})`;
+        return oRes;
+      }
+      const oErr = oRes?.message || 'ChatGPT/Luna lỗi';
+      return {
+        ok: false,
+        error: 'ALL_FAILED',
+        message: geminiErr ? `Gemini: ${geminiErr} | Dự phòng ChatGPT: ${oErr}` : oErr,
+      };
+    }
+
+    return {
+      ok: false,
+      error: hasGemini ? 'GEMINI_FAILED' : 'NO_KEY',
+      message: geminiErr || 'Chưa cài đặt API Key cho Gemini hoặc ChatGPT / Luna 6.0',
+    };
+  })();
+
+  if (!skipCache) {
+    _aiInFlightRequests.set(dedupKey, runner);
+  }
+  try {
+    return await runner;
+  } finally {
+    _aiInFlightRequests.delete(dedupKey);
+  }
 }
 
 // ================= 4. GIAO DIỆN CÀI ĐẶT AI =================
 function updateAiSettingsUI() {
+  const geminiKey = getGeminiApiKey();
+  const geminiModel = getGeminiModel();
+  const openAiKey = getOpenAiApiKey();
+
+  const geminiKeyInput = document.getElementById('geminiApiKeyInput');
+  const geminiModelInput = document.getElementById('geminiModelInput');
+  const geminiKeyBadge = document.getElementById('geminiKeyStatusBadge');
+  const fallbackCheckbox = document.getElementById('aiAutoFallbackCheckbox');
+  const priorityBadge = document.getElementById('aiPrioritySummaryBadge');
+
+  if (geminiKeyInput) geminiKeyInput.value = geminiKey;
+  if (geminiModelInput) geminiModelInput.value = geminiModel;
+  if (fallbackCheckbox) fallbackCheckbox.checked = getAiAutoFallback();
+
+  if (geminiKeyBadge) {
+    if (geminiKey) {
+      geminiKeyBadge.textContent = 'Đã cài key ✓';
+      geminiKeyBadge.className = 'text-[10px] bg-sky-500/20 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded font-mono font-medium';
+    } else {
+      geminiKeyBadge.textContent = 'Chưa cài key';
+      geminiKeyBadge.className = 'text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded font-mono';
+    }
+  }
+
+  if (priorityBadge) {
+    if (geminiKey && openAiKey) {
+      priorityBadge.textContent = '1. Gemini → 2. ChatGPT';
+      priorityBadge.className = 'text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded font-mono font-medium';
+    } else if (geminiKey) {
+      priorityBadge.textContent = 'Chỉ Gemini (#1)';
+      priorityBadge.className = 'text-[10px] bg-sky-500/20 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded font-mono font-medium';
+    } else if (openAiKey) {
+      priorityBadge.textContent = 'Chỉ ChatGPT/Luna (#2)';
+      priorityBadge.className = 'text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono font-medium';
+    } else {
+      priorityBadge.textContent = 'Chưa cài Key';
+      priorityBadge.className = 'text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded font-mono';
+    }
+  }
+
   const openAiKeyInput = document.getElementById('openaiApiKeyInput');
   const openAiBaseUrlInput = document.getElementById('openaiBaseUrlInput');
   const openAiModelInput = document.getElementById('openaiModelInput');
   const openAiKeyBadge = document.getElementById('openaiKeyStatusBadge');
-  const openAiKey = getOpenAiApiKey();
 
   if (openAiKeyInput) openAiKeyInput.value = openAiKey;
   if (openAiBaseUrlInput) openAiBaseUrlInput.value = getOpenAiBaseUrl();
@@ -439,6 +834,188 @@ function updateAiSettingsUI() {
   if (window.lucide) lucide.createIcons();
 }
 
+function saveGeminiConfig() {
+  const keyInput = document.getElementById('geminiApiKeyInput');
+  const modelInput = document.getElementById('geminiModelInput');
+  const rawKey = (keyInput ? keyInput.value : '').trim();
+  const rawModel = (modelInput ? modelInput.value : '').trim();
+  const normalizedModel = normalizeGeminiModel(rawModel);
+
+  setGeminiApiKey(rawKey);
+  setGeminiModel(normalizedModel);
+  clearGeminiCooldowns();
+  if (modelInput && rawModel && rawModel !== normalizedModel) {
+    modelInput.value = normalizedModel;
+  }
+  updateAiSettingsUI();
+
+  const testBox = document.getElementById('geminiTestResult');
+  if (testBox) {
+    testBox.classList.remove('hidden');
+    if (rawKey) {
+      const upgradedNote = rawModel && rawModel !== normalizedModel
+        ? ` (Đã tự nâng cấp model cũ "${rawModel}" → "${normalizedModel}")`
+        : '';
+      testBox.innerHTML = `<span class="text-sky-300 font-semibold">✓ Đã lưu Gemini API (${normalizedModel})${upgradedNote}. Bấm "Thử nghiệm Gemini" để kiểm tra!</span>`;
+    } else {
+      testBox.innerHTML = `<span class="text-amber-400">Vui lòng dán Gemini API Key (bắt đầu bằng AIza...) để bật Priority #1.</span>`;
+    }
+  }
+}
+
+function clearGeminiConfig() {
+  setGeminiApiKey('');
+  clearGeminiCooldowns();
+  updateAiSettingsUI();
+  const testBox = document.getElementById('geminiTestResult');
+  if (testBox) {
+    testBox.classList.remove('hidden');
+    testBox.innerHTML = `<span class="text-slate-400">Đã xóa Gemini API Key.</span>`;
+  }
+}
+
+function setQuickGeminiModel(modelName) {
+  const normalized = normalizeGeminiModel(modelName);
+  const input = document.getElementById('geminiModelInput');
+  if (input) input.value = normalized;
+  setGeminiModel(normalized);
+}
+
+function toggleGeminiKeyVisibility() {
+  const input = document.getElementById('geminiApiKeyInput');
+  const icon = document.getElementById('geminiKeyEyeIcon');
+  if (!input) return;
+  input.type = input.type === 'password' ? 'text' : 'password';
+  if (icon) icon.setAttribute('data-lucide', input.type === 'password' ? 'eye' : 'eye-off');
+  if (window.lucide) lucide.createIcons();
+}
+
+function toggleAiAutoFallbackSetting(checked) {
+  setAiAutoFallback(!!checked);
+  updateAiSettingsUI();
+}
+
+async function testGeminiConnection() {
+  saveGeminiConfig();
+  const key = getGeminiApiKey();
+  const testBox = document.getElementById('geminiTestResult');
+  const btn = document.getElementById('btnTestGemini');
+
+  if (!key) {
+    if (testBox) {
+      testBox.classList.remove('hidden');
+      testBox.innerHTML = `<span class="text-rose-400 font-medium">Vui lòng dán Gemini API Key (AIza...) vào ô trước khi thử nghiệm!</span>`;
+    }
+    return;
+  }
+
+  const model = getGeminiModel();
+  if (testBox) {
+    testBox.classList.remove('hidden');
+    testBox.innerHTML = `<span class="text-sky-300 flex items-center gap-1.5"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Đang test gọi trực tiếp Gemini API (${model}, không qua cache)...</span>`;
+    if (window.lucide) lucide.createIcons();
+  }
+  if (btn) btn.disabled = true;
+
+  const result = await fetchGeminiOverview('LM358', { skipCache: true });
+  if (btn) btn.disabled = false;
+
+  if (testBox) {
+    if (result.ok) {
+      const rotateNote = result.rotatedFrom ? ` <span class="text-amber-300 font-mono text-[10px]">(Đã tự xoay từ ${result.rotatedFrom} do 429)</span>` : '';
+      testBox.innerHTML = `
+        <div class="text-emerald-400 font-semibold mb-1 flex items-center gap-1 flex-wrap">
+          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> Thành công! (${result.modelUsed})${rotateNote}
+        </div>
+        <div class="text-[11px] text-slate-300">
+          • <b>Mô tả:</b> ${result.desc}<br>
+          • <b>Package:</b> ${result.pkg}<br>
+          • <b>Phân loại:</b> ${result.category} &gt; ${result.subCategory || 'N/A'}
+        </div>
+      `;
+    } else {
+      testBox.innerHTML = `
+        <div class="text-rose-400 font-semibold mb-1 flex items-center gap-1">
+          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-rose-400"></i> Lỗi Gemini (${model}):
+        </div>
+        <div class="text-[11px] text-rose-300">${result.message}</div>
+      `;
+    }
+    if (window.lucide) lucide.createIcons();
+  }
+}
+
+async function checkGeminiAvailableModels() {
+  saveGeminiConfig();
+  const key = getGeminiApiKey();
+  const testBox = document.getElementById('geminiTestResult');
+  const btn = document.getElementById('btnCheckGeminiModels');
+  if (!key) {
+    if (testBox) {
+      testBox.classList.remove('hidden');
+      testBox.innerHTML = `<span class="text-rose-400 font-medium">Hãy dán Gemini API Key trước để kiểm tra danh sách model hỗ trợ!</span>`;
+    }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (testBox) {
+    testBox.classList.remove('hidden');
+    testBox.innerHTML = `<span class="text-sky-300 flex items-center gap-1.5"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Đang hỏi Google AI các model đang hoạt động cho key này...</span>`;
+    if (window.lucide) lucide.createIcons();
+  }
+
+  try {
+    let models = [];
+    const serverUrl = getActiveServerUrl();
+    if (serverUrl !== null) {
+      try {
+        const pr = await fetch(`${serverUrl}/api/ai/gemini-models`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiKey: key }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const pd = await pr.json().catch(() => null);
+        if (pr.ok && pd && pd.ok && Array.isArray(pd.models)) {
+          models = pd.models;
+        }
+      } catch (_) {}
+    }
+    if (models.length === 0) {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1/models?pageSize=100', {
+        headers: { 'x-goog-api-key': key },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!r.ok) {
+        const ej = await r.json().catch(() => null);
+        throw new Error(ej?.error?.message || `HTTP ${r.status}`);
+      }
+      const d = await r.json();
+      models = (d.models || [])
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter((id) => id && !GEMINI_DEPRECATED_RE.test(id) && /^(gemini-[34]|gemma-[34])/i.test(id) && !/embedding|tts|image|omni|transcribe|live/i.test(id));
+    }
+
+    if (testBox) {
+      if (models.length > 0) {
+        const badges = models
+          .slice(0, 12)
+          .map((m) => `<button type="button" onclick="setQuickGeminiModel('${m}')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-sky-900/50 border border-sky-500/30 text-sky-300 font-mono text-[10px]">${m}</button>`)
+          .join(' ');
+        testBox.innerHTML = `<div class="text-emerald-400 font-semibold mb-1">✓ Key hợp lệ! Các model text/JSON đang hoạt động (bấm để chọn):</div><div class="flex flex-wrap gap-1">${badges}</div>`;
+      } else {
+        testBox.innerHTML = `<span class="text-amber-300">Key hợp lệ nhưng chưa thấy model Gemini 3/4 text nào được bật trên project này.</span>`;
+      }
+    }
+  } catch (e) {
+    if (testBox) {
+      testBox.innerHTML = `<span class="text-rose-400">Không kiểm tra được model: ${e.message}</span>`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function saveOpenAiConfig() {
   const keyInput = document.getElementById('openaiApiKeyInput');
   const baseUrlInput = document.getElementById('openaiBaseUrlInput');
@@ -457,9 +1034,9 @@ function saveOpenAiConfig() {
   if (testBox) {
     testBox.classList.remove('hidden');
     if (key) {
-      testBox.innerHTML = `<span class="text-emerald-400 font-semibold">✓ Đã lưu cấu hình Luna 6.0 (${model}). Bấm "Thử nghiệm AI" để kiểm tra!</span>`;
+      testBox.innerHTML = `<span class="text-emerald-400 font-semibold">✓ Đã lưu cấu hình ChatGPT / Luna (${model}). Bấm "Thử nghiệm AI" để kiểm tra!</span>`;
     } else {
-      testBox.innerHTML = `<span class="text-amber-400">Đã lưu. Vui lòng dán API Key để sử dụng tính năng tóm tắt.</span>`;
+      testBox.innerHTML = `<span class="text-amber-400">Đã lưu. Dán API Key nếu muốn dùng làm dự phòng #2.</span>`;
     }
   }
 }
@@ -507,19 +1084,19 @@ async function testOpenAiConnection() {
 
   if (testBox) {
     testBox.classList.remove('hidden');
-    testBox.innerHTML = `<span class="text-emerald-300 flex items-center gap-1.5"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Đang test gọi model ${model} (phân tích chip "LM358")...</span>`;
+    testBox.innerHTML = `<span class="text-emerald-300 flex items-center gap-1.5"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Đang test gọi trực tiếp ${model} (phân tích chip "LM358", không qua cache)...</span>`;
     if (window.lucide) lucide.createIcons();
   }
   if (btn) btn.disabled = true;
 
-  const result = await fetchOpenAiOverview('LM358');
+  const result = await fetchOpenAiOverview('LM358', { skipCache: true });
   if (btn) btn.disabled = false;
 
   if (testBox) {
     if (result.ok) {
       testBox.innerHTML = `
         <div class="text-emerald-400 font-semibold mb-1 flex items-center gap-1">
-          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> Thành công! (${result.modelUsed}) ${result.cached ? '<span class="text-amber-400 font-mono text-[10px] ml-1">[Lấy từ Cache - 0 token]</span>' : ''}
+          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> Thành công! (${result.modelUsed})
         </div>
         <div class="text-[11px] text-slate-300">
           • <b>Mô tả:</b> ${result.desc}<br>
@@ -559,12 +1136,14 @@ async function askAiForDesc(manualClick = true) {
 
   // Kiểm tra trước nếu đã có trong cache
   const cached = lookupAiCache(rawName);
-  const hasKey = !!getOpenAiApiKey();
+  const hasGemini = !!getGeminiApiKey();
+  const hasOpenAi = !!getOpenAiApiKey();
+  const hasKey = hasGemini || hasOpenAi;
 
   if (!cached && !hasKey) {
     if (manualClick) {
       openSettingsModal('ai');
-      alert('Chưa cài đặt API Key cho ChatGPT / Luna 6.0! Hãy dán key của bạn để kích hoạt AI Overview nhé.');
+      alert('Chưa cài đặt API Key cho Gemini (Ưu tiên 1) hoặc ChatGPT / Luna 6.0! Hãy dán key để kích hoạt AI Overview nhé.');
     } else if (badge) {
       badge.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Chưa có trong DB. <button type="button" onclick="openSettingsModal('ai')" class="text-emerald-300 underline font-semibold hover:text-white">Cài đặt API Key AI</button> để tự tóm tắt</span>`;
       badge.classList.remove('hidden');
@@ -573,9 +1152,9 @@ async function askAiForDesc(manualClick = true) {
     return;
   }
 
-  const modelName = getOpenAiModel() || 'Luna 6.0';
+  const activeLabel = hasGemini ? `Gemini (${getGeminiModel()})` : (getOpenAiModel() || 'Luna 6.0');
   if (badge) {
-    badge.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 text-emerald-400 animate-spin"></i> <span>✨ ${cached ? 'Đang đọc từ bộ nhớ cache...' : `${modelName} đang phân tích "${rawName}"...`}</span>`;
+    badge.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 text-emerald-400 animate-spin"></i> <span>✨ ${cached ? 'Đang đọc từ bộ nhớ cache...' : `${activeLabel} đang phân tích "${rawName}"...`}</span>`;
     badge.classList.remove('hidden');
     if (window.lucide) lucide.createIcons();
   }
@@ -599,7 +1178,8 @@ async function askAiForDesc(manualClick = true) {
 
     if (badge) {
       const cacheNote = aiRes.cached ? ' [Bộ nhớ cache - 0 token]' : '';
-      badge.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i> <span>✨ AI (${aiRes.modelUsed || modelName}${cacheNote}): <b>${rawName}</b> • ${aiRes.desc}</span>`;
+      const fallbackNote = aiRes.fallbackFrom ? ` [Dự phòng từ ${aiRes.fallbackFrom}]` : '';
+      badge.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i> <span>✨ AI (${aiRes.modelUsed || activeLabel}${cacheNote}${fallbackNote}): <b>${rawName}</b> • ${aiRes.desc}</span>`;
       badge.classList.remove('hidden');
       if (window.lucide) lucide.createIcons();
     }
