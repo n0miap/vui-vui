@@ -610,11 +610,11 @@
           <div>
             <div class="flex items-center justify-between gap-2">
               <label class="text-xs text-slate-400">Link Datasheet PDF</label>
-              <div class="flex items-center gap-2">
-                <button type="button" id="btnAutoDatasheet" onclick="autoFetchDatasheet(false)" class="flex items-center gap-1 text-[11px] font-semibold text-sky-300 bg-sky-500/10 hover:bg-sky-500/25 px-2 py-0.5 rounded-md border border-sky-500/30 transition">
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" id="btnAutoDatasheet" onclick="autoFetchDatasheet(false)" class="whitespace-nowrap flex items-center gap-1 text-[11px] font-semibold text-sky-300 bg-sky-500/10 hover:bg-sky-500/25 px-2 py-0.5 rounded-md border border-sky-500/30 transition">
                   <i data-lucide="sparkles" class="w-3 h-3"></i> Auto tìm PDF
                 </button>
-                <button type="button" onclick="searchGoogle('datasheet')" class="text-[11px] text-sky-400 hover:underline">Tìm PDF</button>
+                <button type="button" onclick="searchGoogle('datasheet')" class="whitespace-nowrap text-[11px] text-sky-400 hover:underline">Tìm PDF</button>
               </div>
             </div>
             <input id="partDatasheet" type="url" placeholder="https://.../datasheet.pdf" class="w-full mt-1 bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-xs">
@@ -673,7 +673,7 @@
       </div>
       <div class="p-4 flex flex-col gap-3 max-h-[80vh] overflow-y-auto">
         <div id="pinoutImgContainer" class="bg-white rounded-xl p-2 flex items-center justify-center min-h-[200px]">
-          <img id="pinoutImg" referrerpolicy="no-referrer" src="" alt="Pinout" class="max-h-[360px] object-contain rounded" onerror="handlePinoutImgError(this)">
+          <img id="pinoutImg" referrerpolicy="no-referrer" src="" alt="Pinout" class="max-h-[360px] object-contain rounded" onerror="if(this.getAttribute('src') && typeof handlePinoutImgError==='function') handlePinoutImgError(this)">
           <div id="pinoutImgFallback" class="hidden text-center p-3 text-slate-800 text-xs">
             <p class="text-rose-600 font-semibold mb-1">✕ Link ảnh bị lỗi hoặc máy chủ ảnh chặn hiển thị.</p>
             <div class="flex gap-2 justify-center mt-2">
@@ -1161,8 +1161,8 @@
         <div class="flex items-center gap-2">
           <i data-lucide="sparkles" class="w-5 h-5 text-amber-400"></i>
           <div>
-            <h3 class="font-bold text-base text-white">Auto Quét Mô Tả & Pinout Toàn Kho</h3>
-            <p class="text-xs text-slate-400">Tự động bổ sung thông tin cho các linh kiện còn thiếu</p>
+            <h3 class="font-bold text-base text-white">Auto Quét Mô Tả, Pinout, PDF &amp; 4 Shop</h3>
+            <p class="text-xs text-slate-400">Tự động bổ sung mô tả, ảnh sơ đồ chân, Datasheet PDF và giá thật cho ô còn trống</p>
           </div>
         </div>
         <button onclick="closeBatchEnrichModal()" class="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white">
@@ -2111,10 +2111,10 @@
   <script src="js/ai.js?v=3.3.0"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>
-  <script src="js/pinout.js?v=3.2.0"></script>
+  <script src="js/pinout.js?v=3.2.1"></script>
   <script src="js/boxes.js?v=2.1.12"></script>
   <script src="js/projects.js?v=2.1.12"></script>
-  <script src="js/batch_scan.js?v=3.2.0"></script>
+  <script src="js/batch_scan.js?v=3.2.1"></script>
   <script src="js/achievement74.js?v=2.1.12"></script>
   <script src="js/bedlight.js?v=3.3.0"></script>
   <script src="js/app.js?v=3.3.0"></script>
