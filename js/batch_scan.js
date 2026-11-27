@@ -30,15 +30,18 @@
       const total = parts.length;
       const missingDesc = parts.filter(p => !p.desc || !p.desc.trim()).length;
       const missingPinout = parts.filter(p => !p.pinout || !p.pinout.trim()).length;
+      const missingDatasheet = parts.filter(p => !p.datasheet || !p.datasheet.trim()).length;
       const missingBuy = parts.filter(p => !isBuyShopsLiveVerified(p.buyShops) && !(p.customBuyMeta && p.customBuyMeta.verified && p.customBuyMeta.priceNum > 0)).length;
 
       const elTotal = document.getElementById('batchStatTotal');
       const elDesc = document.getElementById('batchStatMissingDesc');
       const elPinout = document.getElementById('batchStatMissingPinout');
+      const elDs = document.getElementById('batchStatMissingDatasheet');
       const elBuy = document.getElementById('batchStatMissingBuy');
       if (elTotal) elTotal.innerText = total;
       if (elDesc) elDesc.innerText = missingDesc;
       if (elPinout) elPinout.innerText = missingPinout;
+      if (elDs) elDs.innerText = missingDatasheet;
       if (elBuy) elBuy.innerText = missingBuy;
     }
 
@@ -56,11 +59,12 @@
 
       const doDesc = document.getElementById('batchOptDesc')?.checked ?? true;
       const doPinout = document.getElementById('batchOptPinout')?.checked ?? true;
+      const doDatasheet = document.getElementById('batchOptDatasheet')?.checked ?? true;
       const doPkg = document.getElementById('batchOptPkg')?.checked ?? true;
       const doBuy = document.getElementById('batchOptBuy')?.checked ?? true;
       const doSubCat = document.getElementById('batchOptSubCat')?.checked ?? true;
 
-      if (!doDesc && !doPinout && !doPkg && !doBuy && !doSubCat) {
+      if (!doDesc && !doPinout && !doDatasheet && !doPkg && !doBuy && !doSubCat) {
         return alert('Vui lòng chọn ít nhất 1 tùy chọn tự động bổ sung!');
       }
 
@@ -68,10 +72,11 @@
       const targets = parts.filter(p => {
         const needDesc = doDesc && (!p.desc || !p.desc.trim());
         const needPinout = doPinout && (!p.pinout || !p.pinout.trim());
+        const needDatasheet = doDatasheet && (!p.datasheet || !p.datasheet.trim());
         const needPkg = doPkg && (!p.package || !p.package.trim());
         const needBuy = doBuy && (!isBuyShopsLiveVerified(p.buyShops) && !(p.customBuyMeta && p.customBuyMeta.verified && p.customBuyMeta.priceNum > 0));
         const needSubCat = doSubCat && ((isLogicCategory(p.category) || isAnalogCategory(p.category)) && !p.subCategory);
-        return needDesc || needPinout || needPkg || needBuy || needSubCat;
+        return needDesc || needPinout || needDatasheet || needPkg || needBuy || needSubCat;
       });
 
       if (targets.length === 0) {
@@ -99,6 +104,7 @@
 
       let updatedDesc = 0;
       let updatedPinout = 0;
+      let updatedDatasheet = 0;
       let updatedPkg = 0;
       let updatedBuy = 0;
       let updatedSubCat = 0;
@@ -148,6 +154,18 @@
               p.pinout = img;
               updatedPinout++;
               changes.push(`+ Gắn ảnh Pinout ✓`);
+            }
+          } catch(e) {}
+        }
+
+        // 2.5 TÌM DATASHEET PDF CHÍNH HÃNG (CHỈ KHI ĐANG TRỐNG!)
+        if (doDatasheet && (!p.datasheet || !p.datasheet.trim()) && typeof fetchDatasheetForPart === 'function') {
+          try {
+            const ds = await fetchDatasheetForPart(p.name, p.package || '');
+            if (ds && ds.ok && ds.best && ds.best.url) {
+              p.datasheet = ds.best.url;
+              updatedDatasheet++;
+              changes.push(`+ Datasheet PDF (${ds.best.brand || ds.best.source})`);
             }
           } catch(e) {}
         }
@@ -209,7 +227,7 @@
       btn.innerHTML = '<i data-lucide="check" class="w-4 h-4"></i> Hoàn tất';
       btn.className = 'px-4 py-2 rounded-lg bg-emerald-600 text-white font-bold text-xs transition flex items-center gap-1.5';
       currentItemText.innerHTML = `<span class="text-emerald-400 font-bold flex items-center gap-1"><i data-lucide="check-circle" class="w-4 h-4"></i> Quét hoàn tất!</span>`;
-      summaryNotice.innerHTML = `Đã bổ sung: <b class="text-emerald-400">${updatedDesc}</b> mô tả • <b class="text-sky-400">${updatedPinout}</b> ảnh pinout • <b class="text-amber-400">${updatedPkg}</b> kiểu chân • <b class="text-rose-400">${updatedBuy}</b> 4 shop • <b class="text-indigo-400">${updatedSubCat}</b> sub-catalog Logic & Analog. Các dữ liệu cũ của bạn được giữ nguyên 100%.`;
+      summaryNotice.innerHTML = `Đã bổ sung: <b class="text-emerald-400">${updatedDesc}</b> mô tả • <b class="text-sky-400">${updatedPinout}</b> ảnh pinout • <b class="text-cyan-400">${updatedDatasheet}</b> PDF datasheet • <b class="text-amber-400">${updatedPkg}</b> kiểu chân • <b class="text-rose-400">${updatedBuy}</b> 4 shop • <b class="text-indigo-400">${updatedSubCat}</b> sub-catalog Logic & Analog. Các dữ liệu cũ của bạn được giữ nguyên 100%.`;
 
       saveData();
       renderParts();

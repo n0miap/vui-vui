@@ -87,73 +87,392 @@ function cleanUrl(u = '') {
 }
 
 // ----------------------------------------------------------------------------
-// 1. TÌM ẢNH PINOUT (BING HD CDN + WIKIMEDIA COMMONS FALLBACK)
+// 1. TÌM ẢNH PINOUT CHUẨN XÁC (ELECTRONICS WP APIS + BING FILTERED + WIKIMEDIA)
 // ----------------------------------------------------------------------------
-async function searchPinoutImages(name, pkg = '') {
-  const query = `${name} ${pkg} pinout diagram`.trim();
-  const headers = {
-    'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-    'Accept-Language': 'en-US,en;q=0.9',
-  };
+const SCRAPE_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
 
-  // Engine 1: Bing Images (link Microsoft CDN sắc nét, không bị CORS/hotlink block)
+const ELECTRONICS_WP_SITES = [
+  'https://microcontrollerslab.com',
+  'https://how2electronics.com',
+  'https://lastminuteengineers.com',
+  'https://randomnerdtutorials.com',
+  'https://www.eleccircuit.com',
+  'https://solderingmind.com',
+  'https://deepbluembedded.com',
+];
+
+const PINOUT_BAD_URL_RE = /\b(logo|avatar|favicon|meme|wallpaper|banner|advert|icon-?16|sprite|emoji|cat-|teams)\b/i;
+const TRUSTED_PINOUT_DOMAINS_RE = /(microcontrollerslab|how2electronics|lastminuteengineers|randomnerdtutorials|eleccircuit|solderingmind|deepbluembedded|components101|circuitdigest|electronicwings|wikimedia|wikipedia|ti\.com|espressif|allaboutcircuits|elprocus|playwithcircuit|rgelectrics|bettlink|jlcpcb)/i;
+
+function buildComponentAliases(name = '') {
+  const raw = String(name || '').trim();
+  const compact = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const out = [];
+  const push = (val) => {
+    const clean = String(val || '').trim();
+    if (clean.length >= 2 && !out.includes(clean)) out.push(clean);
+  };
+  push(raw.toLowerCase());
+  push(compact.toLowerCase());
+  const noPrefix = compact.replace(/^(SN|MC|HD|DM|TC|HCF|HEF|MM|CD)(?=74|40|45)/, '');
+  if (noPrefix !== compact) push(noPrefix.toLowerCase());
+  const noSuffix = noPrefix.replace(/(?:N|P|D|DR|CN|CP|DT|PW)$/, '');
+  if (noSuffix.length >= 3 && noSuffix !== noPrefix) push(noSuffix.toLowerCase());
+  return out;
+}
+
+function scorePinoutCandidate(title, imgUrl, pageUrl, name, pkg = '', requireDiagramWord = false) {
+  const urlStr = cleanUrl(imgUrl);
+  if (!urlStr || !urlStr.startsWith('http') || PINOUT_BAD_URL_RE.test(urlStr) || PINOUT_BAD_URL_RE.test(title || '')) {
+    return null;
+  }
+
+  const hayRaw = `${title || ''} ${urlStr} ${pageUrl || ''}`.toLowerCase();
+  const hayCompact = hayRaw.replace(/[^a-z0-9]/g, '');
+  const aliases = buildComponentAliases(name);
+
+  let aliasMatched = false;
+  let exactMatched = false;
+  for (let i = 0; i < aliases.length; i++) {
+    const al = aliases[i];
+    const alCompact = al.replace(/[^a-z0-9]/g, '');
+    if (!alCompact) continue;
+    if (hayRaw.includes(al) || hayCompact.includes(alCompact)) {
+      aliasMatched = true;
+      if (i === 0) exactMatched = true;
+      break;
+    }
+  }
+  if (!aliasMatched) return null;
+
+  const hasPinoutWord = /pin[\s\-_]?out|pin[\s\-_]?diagram|pin[\s\-_]?config|pin[\s\-_]?desc|pin[\s\-_]?map|so-do-chan|sơ đồ chân/i.test(hayRaw);
+  const hasDiagramWord = /diagram|schematic|dip|package|chip|\bic\b|layout|gpio/i.test(hayRaw);
+  if (requireDiagramWord && !hasPinoutWord && !hasDiagramWord) return null;
+
+  let score = exactMatched ? 50 : 35;
+  if (hasPinoutWord) score += 65;
+  if (hasDiagramWord) score += 25;
+
+  const pkgLo = String(pkg || '').toLowerCase();
+  if (/\bdip\b/.test(pkgLo)) {
+    if (/\bdip\b|dip[\-_]?\d+/i.test(hayRaw)) score += 25;
+    if (/\b(smd|sop|soic|tssop|qfp)\b/i.test(hayRaw) && !/\bdip\b/i.test(hayRaw)) score -= 20;
+  } else if (/\b(smd|sop|soic|tssop|qfp)\b/.test(pkgLo)) {
+    if (/\b(smd|sop|soic|tssop|qfp)\b/i.test(hayRaw)) score += 25;
+    if (/\bdip\b/i.test(hayRaw)) score -= 20;
+  }
+
+  if (TRUSTED_PINOUT_DOMAINS_RE.test(`${urlStr} ${pageUrl || ''}`)) score += 20;
+  return score;
+}
+
+async function fetchWpSitePinouts(site, searchQuery, name, pkg, requireDiagramWord = false) {
+  try {
+    const r = await fetch(
+      `${site}/wp-json/wp/v2/media?search=${encodeURIComponent(searchQuery)}&per_page=5`,
+      { headers: SCRAPE_HEADERS, signal: AbortSignal.timeout(4500) }
+    );
+    if (!r.ok) return [];
+    const data = await r.json().catch(() => null);
+    if (!Array.isArray(data)) return [];
+    const out = [];
+    for (const item of data) {
+      const link = cleanUrl(item?.source_url || '');
+      if (!link || !/\.(png|jpg|jpeg|webp|gif|svg)(?:\?|$)/i.test(link)) continue;
+      const thumb = cleanUrl(
+        item?.media_details?.sizes?.medium?.source_url ||
+          item?.media_details?.sizes?.medium_large?.source_url ||
+          link
+      );
+      const title = cleanText(item?.title?.rendered || item?.alt_text || name);
+      const pageUrl = cleanUrl(item?.link || '');
+      const score = scorePinoutCandidate(title, link, pageUrl, name, pkg, requireDiagramWord);
+      if (score !== null) {
+        out.push({ link, thumb, orig_link: link, title, score, source: site.replace(/^https?:\/\/(?:www\.)?/, '') });
+      }
+    }
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
+
+async function fetchBingPinouts(name, pkg) {
+  const query = `${name} ${pkg} pinout diagram`.trim();
   try {
     const bingUrl = `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&FORM=HDRSC2`;
-    const r = await fetch(bingUrl, { headers, signal: AbortSignal.timeout(5500) });
-    if (r.ok) {
-      const page = await r.text();
-      const items = [];
-      const re = /m="(\{[^"]+\})"/g;
-      let match;
-      while ((match = re.exec(page)) !== null && items.length < 6) {
-        try {
-          const data = JSON.parse(decodeHtml(match[1]));
-          const turl = data.turl || '';
-          const murl = cleanUrl(data.murl || '');
-          const title = data.t || name;
-          let reliableHd = murl;
-          let thumb = turl || murl;
-          if (turl && turl.includes('mm.bing.net')) {
-            const base = turl.replace(/&pid=.*/, '');
-            reliableHd = `${base}&w=800&h=800&c=7&rs=1&p=0`;
-            thumb = `${base}&w=200&h=200&c=7&rs=1&p=0`;
-          }
-          if (reliableHd && reliableHd.startsWith('http')) {
-            items.push({ link: reliableHd, thumb, orig_link: murl, title });
-          }
-        } catch (_) {}
-      }
-      if (items.length > 0) return items;
-    }
-  } catch (_) {}
+    const r = await fetch(bingUrl, { headers: SCRAPE_HEADERS, signal: AbortSignal.timeout(5500) });
+    if (!r.ok) return [];
+    const page = await r.text();
+    const out = [];
+    const re = /m="(\{[^"]+\})"/g;
+    let match;
+    while ((match = re.exec(page)) !== null && out.length < 15) {
+      try {
+        const data = JSON.parse(decodeHtml(match[1]));
+        const turl = data.turl || '';
+        const murl = cleanUrl(data.murl || '');
+        const purl = cleanUrl(data.purl || '');
+        const title = cleanText(data.t || name);
+        const score = scorePinoutCandidate(title, murl, purl, name, pkg, false);
+        if (score === null) continue;
 
-  // Engine 2: Wikimedia Commons
-  try {
-    const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(name + ' pinout')}&gsrlimit=6&prop=imageinfo&iiprop=url|thumburl&iiurlwidth=800&format=json`;
-    const r = await fetch(wikiUrl, { headers, signal: AbortSignal.timeout(5500) });
-    if (r.ok) {
+        let reliableHd = murl;
+        let thumb = turl || murl;
+        if (turl && turl.includes('mm.bing.net')) {
+          const base = turl.replace(/&pid=.*/, '');
+          reliableHd = `${base}&w=800&h=800&c=7&rs=1&p=0`;
+          thumb = `${base}&w=200&h=200&c=7&rs=1&p=0`;
+        }
+        if (reliableHd && reliableHd.startsWith('http')) {
+          out.push({ link: reliableHd, thumb, orig_link: murl, title, score, source: 'bing' });
+        }
+      } catch (_) {}
+    }
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
+
+async function fetchWikimediaPinouts(name, pkg) {
+  const queries = [`${name} pinout`, name];
+  const out = [];
+  for (const q of queries) {
+    try {
+      const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|thumburl&iiurlwidth=800&format=json`;
+      const r = await fetch(wikiUrl, { headers: SCRAPE_HEADERS, signal: AbortSignal.timeout(5000) });
+      if (!r.ok) continue;
       const data = await r.json();
       const pages = data?.query?.pages || {};
-      const items = [];
       for (const key of Object.keys(pages)) {
         const info = pages[key]?.imageinfo?.[0];
         if (!info) continue;
         const imgUrl = cleanUrl(info.thumburl || info.url);
-        if (imgUrl) {
-          items.push({
-            link: imgUrl,
-            thumb: imgUrl,
-            orig_link: cleanUrl(info.url),
-            title: pages[key].title || name,
-          });
+        const orig = cleanUrl(info.url || imgUrl);
+        const title = cleanText(pages[key].title || name).replace(/^File:/i, '');
+        const score = scorePinoutCandidate(title, orig, '', name, pkg, q === name);
+        if (score !== null && imgUrl) {
+          out.push({ link: imgUrl, thumb: imgUrl, orig_link: orig, title, score, source: 'wikimedia' });
         }
       }
-      if (items.length > 0) return items;
-    }
-  } catch (_) {}
+      if (out.length > 0) break;
+    } catch (_) {}
+  }
+  return out;
+}
 
-  return [];
+async function searchPinoutImages(name, pkg = '') {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return [];
+
+  const wpPromises = ELECTRONICS_WP_SITES.map((site) =>
+    fetchWpSitePinouts(site, `${cleanName} pinout`, cleanName, pkg, false)
+  );
+  const settled = await Promise.allSettled([
+    ...wpPromises,
+    fetchBingPinouts(cleanName, pkg),
+    fetchWikimediaPinouts(cleanName, pkg),
+  ]);
+
+  const merged = [];
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+      merged.push(...s.value);
+    }
+  }
+
+  // Fallback nhẹ: quét lại 3 trang điện tử chính chỉ theo mã linh kiện nếu vòng 1 chưa ra ảnh pinout
+  if (merged.length === 0) {
+    const secondary = await Promise.allSettled(
+      ELECTRONICS_WP_SITES.slice(0, 3).map((site) =>
+        fetchWpSitePinouts(site, cleanName, cleanName, pkg, true)
+      )
+    );
+    for (const s of secondary) {
+      if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+        merged.push(...s.value);
+      }
+    }
+  }
+
+  const dedup = new Map();
+  for (const item of merged) {
+    const key = (item.orig_link || item.link).split('?')[0].toLowerCase();
+    const prev = dedup.get(key);
+    if (!prev || item.score > prev.score) {
+      dedup.set(key, item);
+    }
+  }
+
+  return Array.from(dedup.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6)
+    .map(({ link, thumb, orig_link, title, source }) => ({ link, thumb, orig_link, title, source }));
+}
+
+// ----------------------------------------------------------------------------
+// 1.5 TÌM DATASHEET PDF CHÍNH HÃNG (TI DIRECT + JLCPCB/LCSC + ESPRESSIF)
+// ----------------------------------------------------------------------------
+const MAJOR_SEMI_BRANDS_RE = /(Texas Instruments|Nexperia|STMicroelectronics|Espressif|Microchip|ON Semiconductor|onsemi|Infineon|NXP|Analog Devices|Toshiba|Diodes|Fairchild|ROHM|Vishay|Maxim)/i;
+
+async function searchTiDirectPdf(name) {
+  const aliases = buildComponentAliases(name);
+  const compact = String(name || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const noPkg = compact.replace(/^(sn|mc|hd|dm|tc)(?=74|40|45)/, '');
+  const slugs = Array.from(new Set([compact, noPkg, `sn${noPkg}`, aliases[aliases.length - 1] || ''].filter((s) => s.length >= 3)));
+  const results = [];
+
+  await Promise.allSettled(
+    slugs.slice(0, 3).map(async (slug) => {
+      const target = `https://www.ti.com/lit/ds/symlink/${slug}.pdf`;
+      try {
+        const r = await fetch(target, { method: 'HEAD', headers: SCRAPE_HEADERS, signal: AbortSignal.timeout(4000) });
+        const ct = (r.headers.get('content-type') || '').toLowerCase();
+        if (r.ok && ct.includes('pdf')) {
+          results.push({
+            url: r.url || target,
+            title: `${slug.toUpperCase()} Official Datasheet (Texas Instruments)`,
+            brand: 'Texas Instruments',
+            model: slug.toUpperCase(),
+            package: '',
+            source: 'ti.com',
+            score: 160,
+          });
+        }
+      } catch (_) {}
+    })
+  );
+  return results;
+}
+
+async function searchEspressifPdf(name) {
+  if (!/^esp(?:32|8266)/i.test(String(name || '').trim())) return [];
+  const slug = String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const slugUnderscore = slug.replace(/-/g, '_');
+  const urls = Array.from(new Set([
+    `https://www.espressif.com/sites/default/files/documentation/${slugUnderscore}_datasheet_en.pdf`,
+    `https://www.espressif.com/sites/default/files/documentation/${slug}_datasheet_en.pdf`,
+  ]));
+  const out = [];
+  await Promise.allSettled(
+    urls.map(async (u) => {
+      try {
+        const r = await fetch(u, { method: 'HEAD', headers: SCRAPE_HEADERS, signal: AbortSignal.timeout(4000) });
+        const ct = (r.headers.get('content-type') || '').toLowerCase();
+        if (r.ok && ct.includes('pdf')) {
+          out.push({
+            url: r.url || u,
+            title: `${name.toUpperCase()} Official Datasheet (Espressif)`,
+            brand: 'Espressif Systems',
+            model: name.toUpperCase(),
+            package: '',
+            source: 'espressif.com',
+            score: 165,
+          });
+        }
+      } catch (_) {}
+    })
+  );
+  return out;
+}
+
+async function searchJlcpcbDatasheets(name, pkg = '') {
+  try {
+    const r = await fetch(
+      'https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList',
+      {
+        method: 'POST',
+        headers: { ...SCRAPE_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keyword: String(name || '').trim(), pageSize: 8, currentPage: 1 }),
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (!r.ok) return [];
+    const data = await r.json().catch(() => null);
+    const list = data?.data?.componentPageInfo?.list || [];
+    const aliases = buildComponentAliases(name);
+    const pkgLo = String(pkg || '').toLowerCase();
+    const out = [];
+
+    for (const item of list) {
+      const pdfUrl = cleanUrl(item?.dataManualUrl || item?.dataManualOfficialLink || '');
+      if (!pdfUrl || !pdfUrl.startsWith('http')) continue;
+      const model = cleanText(item?.componentModelEn || '');
+      const brand = cleanText(item?.componentBrandEn || '');
+      const pkgSpec = cleanText(item?.componentSpecificationEn || '');
+      const mCompact = model.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      const matched = aliases.some((al) => {
+        const c = al.replace(/[^a-z0-9]/g, '');
+        return c && mCompact.includes(c);
+      });
+      if (!matched) continue;
+
+      let score = 80;
+      if (mCompact === aliases[0]?.replace(/[^a-z0-9]/g, '')) score += 35;
+      if (MAJOR_SEMI_BRANDS_RE.test(brand)) score += 30;
+      if (/\.pdf(?:\?|$)/i.test(pdfUrl)) score += 15;
+      if (/\bdip\b/.test(pkgLo) && /\bdip\b/i.test(`${pkgSpec} ${model}`)) score += 20;
+      if (/\b(smd|sop|soic)\b/.test(pkgLo) && /\b(so|sop|soic)\b/i.test(`${pkgSpec} ${model}`)) score += 20;
+
+      out.push({
+        url: pdfUrl,
+        title: `${model || name}${brand ? ` — ${brand}` : ''}${pkgSpec ? ` (${pkgSpec})` : ''}`,
+        brand,
+        model,
+        package: pkgSpec,
+        source: 'lcsc/jlcpcb',
+        score,
+      });
+    }
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
+
+async function searchDatasheetPdfs(name, pkg = '') {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return { ok: false, best: null, items: [] };
+
+  const settled = await Promise.allSettled([
+    searchTiDirectPdf(cleanName),
+    searchEspressifPdf(cleanName),
+    searchJlcpcbDatasheets(cleanName, pkg),
+  ]);
+
+  const merged = [];
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+      merged.push(...s.value);
+    }
+  }
+
+  const dedup = new Map();
+  for (const item of merged) {
+    const key = item.url.split('#')[0].toLowerCase();
+    const prev = dedup.get(key);
+    if (!prev || item.score > prev.score) dedup.set(key, item);
+  }
+
+  const items = Array.from(dedup.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map(({ url, title, brand, model, package: pkgSpec, source }) => ({
+      url,
+      title,
+      brand,
+      model,
+      package: pkgSpec,
+      source,
+    }));
+
+  return { ok: items.length > 0, best: items[0] || null, items };
 }
 
 // ----------------------------------------------------------------------------
@@ -987,6 +1306,13 @@ export default {
       const pkg = (url.searchParams.get('pkg') || '').trim();
       if (!name) return jsonRes([]);
       return jsonRes(await searchPinoutImages(name, pkg));
+    }
+
+    if (path === '/api/datasheet' && request.method === 'GET') {
+      const name = (url.searchParams.get('name') || '').trim();
+      const pkg = (url.searchParams.get('pkg') || '').trim();
+      if (!name) return jsonRes({ ok: false, best: null, items: [] });
+      return jsonRes(await searchDatasheetPdfs(name, pkg));
     }
 
     if (path === '/api/shops' && request.method === 'GET') {

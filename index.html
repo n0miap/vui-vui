@@ -526,11 +526,20 @@
             </div>
           </div>
           <div>
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <label class="text-xs text-slate-400">Link Datasheet PDF</label>
-              <button type="button" onclick="searchGoogle('datasheet')" class="text-[11px] text-sky-400 hover:underline">Tìm PDF</button>
+              <div class="flex items-center gap-2">
+                <button type="button" id="btnAutoDatasheet" onclick="autoFetchDatasheet(false)" class="flex items-center gap-1 text-[11px] font-semibold text-sky-300 bg-sky-500/10 hover:bg-sky-500/25 px-2 py-0.5 rounded-md border border-sky-500/30 transition">
+                  <i data-lucide="sparkles" class="w-3 h-3"></i> Auto tìm PDF
+                </button>
+                <button type="button" onclick="searchGoogle('datasheet')" class="text-[11px] text-sky-400 hover:underline">Tìm PDF</button>
+              </div>
             </div>
             <input id="partDatasheet" type="url" placeholder="https://.../datasheet.pdf" class="w-full mt-1 bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-xs">
+            <div id="datasheetAutoResults" class="hidden mt-2 bg-slate-950/80 border border-sky-500/30 rounded-xl p-2">
+              <p id="datasheetResultStatus" class="text-[10px] text-sky-300 mb-1.5"></p>
+              <div id="datasheetAutoList" class="flex flex-col gap-1.5"></div>
+            </div>
           </div>
         </div>
 
@@ -1090,21 +1099,25 @@
         </div>
 
         <!-- Thống kê trạng thái kho -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
           <div class="bg-slate-800/70 border border-slate-700 rounded-xl p-2 text-center">
-            <p class="text-[11px] text-slate-400">Tổng linh kiện</p>
+            <p class="text-[11px] text-slate-400">Tổng LK</p>
             <p id="batchStatTotal" class="text-base sm:text-lg font-bold text-white font-mono">0</p>
           </div>
           <div class="bg-slate-800/70 border border-slate-700 rounded-xl p-2 text-center">
-            <p class="text-[11px] text-slate-400">Chưa có mô tả</p>
+            <p class="text-[11px] text-slate-400">Thiếu mô tả</p>
             <p id="batchStatMissingDesc" class="text-base sm:text-lg font-bold text-amber-400 font-mono">0</p>
           </div>
           <div class="bg-slate-800/70 border border-slate-700 rounded-xl p-2 text-center">
-            <p class="text-[11px] text-slate-400">Chưa có Pinout</p>
+            <p class="text-[11px] text-slate-400">Thiếu Pinout</p>
             <p id="batchStatMissingPinout" class="text-base sm:text-lg font-bold text-sky-400 font-mono">0</p>
           </div>
           <div class="bg-slate-800/70 border border-slate-700 rounded-xl p-2 text-center">
-            <p class="text-[11px] text-slate-400">Chưa có 4 Shop</p>
+            <p class="text-[11px] text-slate-400">Thiếu PDF</p>
+            <p id="batchStatMissingDatasheet" class="text-base sm:text-lg font-bold text-cyan-400 font-mono">0</p>
+          </div>
+          <div class="bg-slate-800/70 border border-slate-700 rounded-xl p-2 text-center col-span-2 sm:col-span-1">
+            <p class="text-[11px] text-slate-400">Chưa 4 Shop</p>
             <p id="batchStatMissingBuy" class="text-base sm:text-lg font-bold text-rose-400 font-mono">0</p>
           </div>
         </div>
@@ -1118,7 +1131,11 @@
           </label>
           <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
             <input type="checkbox" id="batchOptPinout" checked class="w-4 h-4 rounded bg-slate-900 border-slate-700 text-emerald-600 focus:ring-0">
-            <span>Tự tìm <b>Ảnh sơ đồ chân (Pinout)</b> (Thư viện Wikimedia / Local Server)</span>
+            <span>Tự tìm <b>Ảnh sơ đồ chân (Pinout)</b> (Ảnh khớp đúng mã IC, không rác)</span>
+          </label>
+          <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+            <input type="checkbox" id="batchOptDatasheet" checked class="w-4 h-4 rounded bg-slate-900 border-slate-700 text-sky-500 focus:ring-0">
+            <span>Tự tìm <b>Datasheet PDF chính hãng</b> (TI, Espressif, Nexperia, ST, LCSC)</span>
           </label>
           <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
             <input type="checkbox" id="batchOptPkg" checked class="w-4 h-4 rounded bg-slate-900 border-slate-700 text-emerald-600 focus:ring-0">
@@ -1943,13 +1960,13 @@
   <script src="js/ai.js?v=3.2.0"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>
-  <script src="js/pinout.js?v=3.0.1"></script>
+  <script src="js/pinout.js?v=3.2.0"></script>
   <script src="js/boxes.js?v=2.1.12"></script>
   <script src="js/projects.js?v=2.1.12"></script>
-  <script src="js/batch_scan.js?v=3.1.0"></script>
+  <script src="js/batch_scan.js?v=3.2.0"></script>
   <script src="js/achievement74.js?v=2.1.12"></script>
   <script src="js/bedlight.js?v=3.0.2"></script>
-  <script src="js/app.js?v=3.1.0"></script>
+  <script src="js/app.js?v=3.2.0"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {

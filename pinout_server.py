@@ -234,83 +234,430 @@ def clean_image_url(url):
         return ''
     return url.strip().replace(' ', '%20')
 
-# ================= 1. TIM ANH PINOUT (BING HD CDN + WIKIMEDIA) =================
-def search_pinout_images(name, pkg=''):
-    query = f"{name} {pkg} pinout diagram".strip()
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept-Language': 'en-US,en;q=0.9',
-    }
-    
-    # Engine 1: Bing Images (Su dung link CDN Microsoft HD - 100% khong bi chan, khong bi chet link)
+# ================= 1. TIM ANH PINOUT (WP ELECTRONICS + BING FILTERED + WIKIMEDIA) =================
+_PINOUT_WP_SITES = [
+    'https://microcontrollerslab.com',
+    'https://how2electronics.com',
+    'https://lastminuteengineers.com',
+    'https://randomnerdtutorials.com',
+    'https://www.eleccircuit.com',
+    'https://solderingmind.com',
+    'https://deepbluembedded.com',
+]
+_PINOUT_BAD_URL_RE = re.compile(r'\b(logo|avatar|favicon|meme|wallpaper|banner|advert|icon-?16|sprite|emoji|cat-|teams)\b', re.I)
+_PINOUT_TRUSTED_DOMAINS_RE = re.compile(
+    r'(microcontrollerslab|how2electronics|lastminuteengineers|randomnerdtutorials|eleccircuit|solderingmind|deepbluembedded|components101|circuitdigest|electronicwings|wikimedia|wikipedia|ti\.com|espressif|allaboutcircuits|elprocus|playwithcircuit|rgelectrics|bettlink|jlcpcb)',
+    re.I,
+)
+_MAJOR_SEMI_BRANDS_RE = re.compile(
+    r'(Texas Instruments|Nexperia|STMicroelectronics|Espressif|Microchip|ON Semiconductor|onsemi|Infineon|NXP|Analog Devices|Toshiba|Diodes|Fairchild|ROHM|Vishay|Maxim)',
+    re.I,
+)
+_PINOUT_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept-Language': 'en-US,en;q=0.9',
+}
+
+
+def _build_component_aliases(name=''):
+    raw = str(name or '').strip()
+    compact = re.sub(r'[^A-Z0-9]', '', raw.upper())
+    out = []
+    for cand in [
+        raw.lower(),
+        compact.lower(),
+        re.sub(r'^(SN|MC|HD|DM|TC|HCF|HEF|MM|CD)(?=74|40|45)', '', compact).lower(),
+    ]:
+        if len(cand) >= 2 and cand not in out:
+            out.append(cand)
+    no_prefix = re.sub(r'^(SN|MC|HD|DM|TC|HCF|HEF|MM|CD)(?=74|40|45)', '', compact)
+    no_suffix = re.sub(r'(?:N|P|D|DR|CN|CP|DT|PW)$', '', no_prefix)
+    if len(no_suffix) >= 3 and no_suffix.lower() not in out:
+        out.append(no_suffix.lower())
+    return out
+
+
+def _score_pinout_candidate(title, img_url, page_url, name, pkg='', require_diagram=False):
+    url_str = clean_image_url(img_url)
+    if not url_str or not url_str.startswith('http'):
+        return None
+    if _PINOUT_BAD_URL_RE.search(url_str) or _PINOUT_BAD_URL_RE.search(title or ''):
+        return None
+
+    hay_raw = f"{title or ''} {url_str} {page_url or ''}".lower()
+    hay_compact = re.sub(r'[^a-z0-9]', '', hay_raw)
+    aliases = _build_component_aliases(name)
+
+    alias_matched = False
+    exact_matched = False
+    for idx, al in enumerate(aliases):
+        al_compact = re.sub(r'[^a-z0-9]', '', al)
+        if not al_compact:
+            continue
+        if al in hay_raw or al_compact in hay_compact:
+            alias_matched = True
+            if idx == 0:
+                exact_matched = True
+            break
+    if not alias_matched:
+        return None
+
+    has_pinout = bool(re.search(r'pin[\s\-_]?out|pin[\s\-_]?diagram|pin[\s\-_]?config|pin[\s\-_]?desc|pin[\s\-_]?map|so-do-chan', hay_raw, re.I))
+    has_diagram = bool(re.search(r'diagram|schematic|dip|package|chip|\bic\b|layout|gpio', hay_raw, re.I))
+    if require_diagram and not has_pinout and not has_diagram:
+        return None
+
+    score = 50 if exact_matched else 35
+    if has_pinout:
+        score += 65
+    if has_diagram:
+        score += 25
+
+    pkg_lo = str(pkg or '').lower()
+    if re.search(r'\bdip\b', pkg_lo):
+        if re.search(r'\bdip\b|dip[\-_]?\d+', hay_raw, re.I):
+            score += 25
+        if re.search(r'\b(smd|sop|soic|tssop|qfp)\b', hay_raw, re.I) and not re.search(r'\bdip\b', hay_raw, re.I):
+            score -= 20
+    elif re.search(r'\b(smd|sop|soic|tssop|qfp)\b', pkg_lo):
+        if re.search(r'\b(smd|sop|soic|tssop|qfp)\b', hay_raw, re.I):
+            score += 25
+        if re.search(r'\bdip\b', hay_raw, re.I):
+            score -= 20
+
+    if _PINOUT_TRUSTED_DOMAINS_RE.search(f"{url_str} {page_url or ''}"):
+        score += 20
+    return score
+
+
+def _fetch_wp_site_pinouts(site, search_query, name, pkg='', require_diagram=False):
     try:
-        encoded_q = urllib.parse.quote_plus(query)
-        url = f"https://www.bing.com/images/search?q={encoded_q}&FORM=HDRSC2"
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            page = resp.read().decode('utf-8', errors='ignore')
-        
-        matches = re.findall(r'm="(\{[^"]+\})"', page)
-        items = []
-        for raw in matches:
+        r = requests.get(
+            f"{site}/wp-json/wp/v2/media",
+            params={'search': search_query, 'per_page': 5},
+            headers=_PINOUT_HEADERS,
+            timeout=4.5,
+        )
+        if not r.ok:
+            return []
+        data = r.json()
+        if not isinstance(data, list):
+            return []
+        out = []
+        for item in data:
+            link = clean_image_url(item.get('source_url') or '')
+            if not link or not re.search(r'\.(png|jpg|jpeg|webp|gif|svg)(?:\?|$)', link, re.I):
+                continue
+            sizes = (item.get('media_details') or {}).get('sizes') or {}
+            thumb = clean_image_url(
+                (sizes.get('medium') or {}).get('source_url')
+                or (sizes.get('medium_large') or {}).get('source_url')
+                or link
+            )
+            title = _clean_html_text((item.get('title') or {}).get('rendered') or item.get('alt_text') or name)
+            page_url = clean_image_url(item.get('link') or '')
+            score = _score_pinout_candidate(title, link, page_url, name, pkg, require_diagram)
+            if score is not None:
+                out.append({
+                    'link': link,
+                    'thumb': thumb,
+                    'orig_link': link,
+                    'title': title,
+                    'score': score,
+                    'source': re.sub(r'^https?://(?:www\.)?', '', site),
+                })
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_bing_pinouts(name, pkg=''):
+    query = f"{name} {pkg} pinout diagram".strip()
+    try:
+        r = requests.get(
+            'https://www.bing.com/images/search',
+            params={'q': query, 'FORM': 'HDRSC2'},
+            headers=_PINOUT_HEADERS,
+            timeout=5.5,
+        )
+        if not r.ok:
+            return []
+        out = []
+        for raw in re.findall(r'm="(\{[^"]+\})"', r.text):
+            if len(out) >= 15:
+                break
             try:
                 data = json.loads(html.unescape(raw))
                 turl = data.get('turl', '')
                 murl = clean_image_url(data.get('murl', ''))
-                title = data.get('t', name)
-
-                # Tao link anh HD truc tiep tu Microsoft CDN (800x800 ro net, khong bi Cloudflare chan)
+                purl = clean_image_url(data.get('purl', ''))
+                title = _clean_html_text(data.get('t', name))
+                score = _score_pinout_candidate(title, murl, purl, name, pkg, False)
+                if score is None:
+                    continue
                 if turl and 'mm.bing.net' in turl:
                     base_turl = re.sub(r'&pid=.*', '', turl)
-                    reliable_hd_url = f"{base_turl}&w=800&h=800&c=7&rs=1&p=0"
-                    thumb_url = f"{base_turl}&w=200&h=200&c=7&rs=1&p=0"
+                    reliable_hd = f"{base_turl}&w=800&h=800&c=7&rs=1&p=0"
+                    thumb = f"{base_turl}&w=200&h=200&c=7&rs=1&p=0"
                 else:
-                    reliable_hd_url = murl
-                    thumb_url = turl or murl
-
-                if reliable_hd_url and reliable_hd_url.startswith('http'):
-                    items.append({
-                        'link': reliable_hd_url,
-                        'thumb': thumb_url,
+                    reliable_hd = murl
+                    thumb = turl or murl
+                if reliable_hd.startswith('http'):
+                    out.append({
+                        'link': reliable_hd,
+                        'thumb': thumb,
                         'orig_link': murl,
-                        'title': title
+                        'title': title,
+                        'score': score,
+                        'source': 'bing',
                     })
-                if len(items) >= 6:
-                    break
             except Exception:
                 continue
-                
-        if items:
-            return items
-    except Exception as e:
-        print(f"[!] Bing search error: {e}")
+        return out
+    except Exception:
+        return []
 
-    # Engine 2: Wikimedia Commons (Fallback)
-    try:
-        wiki_q = urllib.parse.quote_plus(f"{name} pinout")
-        wiki_url = f"https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch={wiki_q}&gsrlimit=6&prop=imageinfo&iiprop=url|thumburl&iiurlwidth=800&format=json"
-        req = urllib.request.Request(wiki_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode('utf-8', errors='ignore'))
-            
-        items = []
-        if 'query' in data and 'pages' in data['query']:
-            for _, p in data['query']['pages'].items():
-                if 'imageinfo' in p and p['imageinfo']:
-                    info = p['imageinfo'][0]
-                    img_url = clean_image_url(info.get('thumburl') or info.get('url'))
-                    items.append({
+
+def _fetch_wikimedia_pinouts(name, pkg=''):
+    out = []
+    for q in (f"{name} pinout", name):
+        try:
+            r = requests.get(
+                'https://commons.wikimedia.org/w/api.php',
+                params={
+                    'action': 'query',
+                    'generator': 'search',
+                    'gsrsearch': q,
+                    'gsrnamespace': 6,
+                    'gsrlimit': 6,
+                    'prop': 'imageinfo',
+                    'iiprop': 'url|thumburl',
+                    'iiurlwidth': 800,
+                    'format': 'json',
+                },
+                headers=_PINOUT_HEADERS,
+                timeout=5,
+            )
+            if not r.ok:
+                continue
+            pages = (r.json().get('query') or {}).get('pages') or {}
+            for _, p in pages.items():
+                info_list = p.get('imageinfo') or []
+                if not info_list:
+                    continue
+                info = info_list[0]
+                img_url = clean_image_url(info.get('thumburl') or info.get('url') or '')
+                orig = clean_image_url(info.get('url') or img_url)
+                title = re.sub(r'^File:', '', _clean_html_text(p.get('title', name)), flags=re.I)
+                score = _score_pinout_candidate(title, orig, '', name, pkg, q == name)
+                if score is not None and img_url:
+                    out.append({
                         'link': img_url,
                         'thumb': img_url,
-                        'orig_link': clean_image_url(info.get('url')),
-                        'title': p.get('title', name)
+                        'orig_link': orig,
+                        'title': title,
+                        'score': score,
+                        'source': 'wikimedia',
                     })
-        if items:
-            return items
-    except Exception as e:
-        print(f"[!] Wikimedia search error: {e}")
+            if out:
+                break
+        except Exception:
+            pass
+    return out
 
-    return []
+
+def search_pinout_images(name, pkg=''):
+    clean_name = str(name or '').strip()
+    if not clean_name:
+        return []
+
+    merged = []
+    with ThreadPoolExecutor(max_workers=9) as ex:
+        futs = [
+            ex.submit(_fetch_wp_site_pinouts, site, f"{clean_name} pinout", clean_name, pkg, False)
+            for site in _PINOUT_WP_SITES
+        ]
+        futs.append(ex.submit(_fetch_bing_pinouts, clean_name, pkg))
+        futs.append(ex.submit(_fetch_wikimedia_pinouts, clean_name, pkg))
+        for fut in futs:
+            try:
+                merged.extend(fut.result())
+            except Exception:
+                pass
+
+    if not merged:
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            futs2 = [
+                ex.submit(_fetch_wp_site_pinouts, site, clean_name, clean_name, pkg, True)
+                for site in _PINOUT_WP_SITES[:3]
+            ]
+            for fut in futs2:
+                try:
+                    merged.extend(fut.result())
+                except Exception:
+                    pass
+
+    dedup = {}
+    for item in merged:
+        key = (item.get('orig_link') or item['link']).split('?')[0].lower()
+        if key not in dedup or item['score'] > dedup[key]['score']:
+            dedup[key] = item
+
+    ranked = sorted(dedup.values(), key=lambda x: x['score'], reverse=True)[:6]
+    return [
+        {k: it[k] for k in ('link', 'thumb', 'orig_link', 'title', 'source')}
+        for it in ranked
+    ]
+
+
+# ================= 1.2 TIM DATASHEET PDF CHINH HANG =================
+def _search_ti_direct_pdf(name):
+    compact = re.sub(r'[^a-z0-9]', '', str(name or '').lower())
+    no_prefix = re.sub(r'^(sn|mc|hd|dm|tc)(?=74|40|45)', '', compact)
+    aliases = _build_component_aliases(name)
+    slugs = []
+    for s in (compact, no_prefix, f"sn{no_prefix}", aliases[-1] if aliases else ''):
+        if len(s) >= 3 and s not in slugs:
+            slugs.append(s)
+
+    out = []
+    for slug in slugs[:3]:
+        target = f"https://www.ti.com/lit/ds/symlink/{slug}.pdf"
+        try:
+            r = requests.head(target, headers=_PINOUT_HEADERS, allow_redirects=True, timeout=4)
+            if r.ok and 'pdf' in (r.headers.get('content-type') or '').lower():
+                out.append({
+                    'url': r.url or target,
+                    'title': f"{slug.upper()} Official Datasheet (Texas Instruments)",
+                    'brand': 'Texas Instruments',
+                    'model': slug.upper(),
+                    'package': '',
+                    'source': 'ti.com',
+                    'score': 160,
+                })
+        except Exception:
+            pass
+    return out
+
+
+def _search_espressif_pdf(name):
+    if not re.match(r'^esp(?:32|8266)', str(name or '').strip(), re.I):
+        return []
+    slug = re.sub(r'[^a-z0-9]+', '-', str(name or '').strip().lower()).strip('-')
+    urls = list(dict.fromkeys([
+        f"https://www.espressif.com/sites/default/files/documentation/{slug.replace('-', '_')}_datasheet_en.pdf",
+        f"https://www.espressif.com/sites/default/files/documentation/{slug}_datasheet_en.pdf",
+    ]))
+    out = []
+    for u in urls:
+        try:
+            r = requests.head(u, headers=_PINOUT_HEADERS, allow_redirects=True, timeout=4)
+            if r.ok and 'pdf' in (r.headers.get('content-type') or '').lower():
+                out.append({
+                    'url': r.url or u,
+                    'title': f"{name.upper()} Official Datasheet (Espressif)",
+                    'brand': 'Espressif Systems',
+                    'model': name.upper(),
+                    'package': '',
+                    'source': 'espressif.com',
+                    'score': 165,
+                })
+        except Exception:
+            pass
+    return out
+
+
+def _search_jlcpcb_datasheets(name, pkg=''):
+    try:
+        r = requests.post(
+            'https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList',
+            headers={**_PINOUT_HEADERS, 'Content-Type': 'application/json'},
+            json={'keyword': str(name or '').strip(), 'pageSize': 8, 'currentPage': 1},
+            timeout=6,
+        )
+        if not r.ok:
+            return []
+        items = ((r.json().get('data') or {}).get('componentPageInfo') or {}).get('list') or []
+        aliases = _build_component_aliases(name)
+        pkg_lo = str(pkg or '').lower()
+        out = []
+        for it in items:
+            pdf_url = clean_image_url(it.get('dataManualUrl') or it.get('dataManualOfficialLink') or '')
+            if not pdf_url or not pdf_url.startswith('http'):
+                continue
+            model = _clean_html_text(it.get('componentModelEn') or '')
+            brand = _clean_html_text(it.get('componentBrandEn') or '')
+            pkg_spec = _clean_html_text(it.get('componentSpecificationEn') or '')
+            m_compact = re.sub(r'[^a-z0-9]', '', model.lower())
+
+            if not any(re.sub(r'[^a-z0-9]', '', al) in m_compact for al in aliases if re.sub(r'[^a-z0-9]', '', al)):
+                continue
+
+            score = 80
+            if aliases and m_compact == re.sub(r'[^a-z0-9]', '', aliases[0]):
+                score += 35
+            if _MAJOR_SEMI_BRANDS_RE.search(brand):
+                score += 30
+            if re.search(r'\.pdf(?:\?|$)', pdf_url, re.I):
+                score += 15
+            if re.search(r'\bdip\b', pkg_lo) and re.search(r'\bdip\b', f"{pkg_spec} {model}", re.I):
+                score += 20
+            if re.search(r'\b(smd|sop|soic)\b', pkg_lo) and re.search(r'\b(so|sop|soic)\b', f"{pkg_spec} {model}", re.I):
+                score += 20
+
+            out.append({
+                'url': pdf_url,
+                'title': f"{model or name}{f' — {brand}' if brand else ''}{f' ({pkg_spec})' if pkg_spec else ''}",
+                'brand': brand,
+                'model': model,
+                'package': pkg_spec,
+                'source': 'lcsc/jlcpcb',
+                'score': score,
+            })
+        return out
+    except Exception:
+        return []
+
+
+def search_datasheet_pdfs(name, pkg=''):
+    clean_name = str(name or '').strip()
+    if not clean_name:
+        return {'ok': False, 'best': None, 'items': []}
+
+    merged = []
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        f1 = ex.submit(_search_ti_direct_pdf, clean_name)
+        f2 = ex.submit(_search_espressif_pdf, clean_name)
+        f3 = ex.submit(_search_jlcpcb_datasheets, clean_name, pkg)
+        for fut in (f1, f2, f3):
+            try:
+                merged.extend(fut.result())
+            except Exception:
+                pass
+
+    w74 = lookup_wiki_7400(clean_name)
+    if w74 and w74.get('datasheet'):
+        merged.append({
+            'url': w74['datasheet'],
+            'title': f"{clean_name} Datasheet (Wikipedia 7400)",
+            'brand': '',
+            'model': clean_name,
+            'package': '',
+            'source': 'wiki_7400',
+            'score': 90,
+        })
+
+    dedup = {}
+    for it in merged:
+        key = it['url'].split('#')[0].lower()
+        if key not in dedup or it['score'] > dedup[key]['score']:
+            dedup[key] = it
+
+    items = [
+        {k: it[k] for k in ('url', 'title', 'brand', 'model', 'package', 'source')}
+        for it in sorted(dedup.values(), key=lambda x: x['score'], reverse=True)[:5]
+    ]
+    return {'ok': len(items) > 0, 'best': items[0] if items else None, 'items': items}
 
 # ================= 1.5 TRA CUU WIKIPEDIA TIENG VIET LOAT 7400 =================
 WIKI_7400_CACHE_FILE = os.path.join(SCRIPT_DIR, 'wiki_7400_cache.json')
@@ -860,6 +1207,15 @@ def get_pinout():
     
     results = search_pinout_images(name, pkg)
     return jsonify(results)
+
+
+@app.route('/api/datasheet')
+def get_datasheet():
+    name = request.args.get('name', '').strip()
+    pkg = request.args.get('pkg', '').strip()
+    if not name:
+        return jsonify({'ok': False, 'best': None, 'items': []})
+    return jsonify(search_datasheet_pdfs(name, pkg))
 
 @app.route('/api/wiki74')
 def api_wiki_7400():

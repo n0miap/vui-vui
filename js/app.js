@@ -784,6 +784,8 @@
         else if (typeof hidePinoutPreview === 'function') hidePinoutPreview();
         const pinoutResults = document.getElementById('pinoutAutoResults');
         if (pinoutResults) pinoutResults.classList.add('hidden');
+        const dsResults = document.getElementById('datasheetAutoResults');
+        if (dsResults) dsResults.classList.add('hidden');
         document.getElementById('partDatasheet').value = p.datasheet || '';
         document.getElementById('partBuyUrl').value = p.buyUrl || '';
         window._pendingCustomBuyMeta = p.customBuyMeta || null;
@@ -824,6 +826,8 @@
         if (typeof hidePinoutPreview === 'function') hidePinoutPreview();
         const pinoutResults = document.getElementById('pinoutAutoResults');
         if (pinoutResults) pinoutResults.classList.add('hidden');
+        const dsResults = document.getElementById('datasheetAutoResults');
+        if (dsResults) dsResults.classList.add('hidden');
         document.getElementById('partDatasheet').value = '';
         document.getElementById('partBuyUrl').value = '';
         window._pendingCustomBuyMeta = null;

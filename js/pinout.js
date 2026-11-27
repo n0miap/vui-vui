@@ -60,23 +60,14 @@
     }
 
     function handlePartNameBlur() {
-      const nameInput = document.getElementById('partName');
       const descInput = document.getElementById('partDesc');
       const pinoutInput = document.getElementById('partPinout');
-      const buyInput = document.getElementById('partBuyUrl');
-      const pkgInput = document.getElementById('partPackage');
+      const datasheetInput = document.getElementById('partDatasheet');
       if (!descInput.value.trim()) {
         autoSuggestDesc(false);
-      } else if (!pinoutInput.value.trim()) {
-        autoFetchPinout(true);
-      }
-
-      if (nameInput && nameInput.value.trim() && buyInput && !buyInput.value.trim()) {
-        const shops = generateShopLinksForPart(nameInput.value.trim(), pkgInput?.value || '');
-        if (shops) {
-          const autoLink = shops.tuyetnga?.available ? shops.tuyetnga.url : (shops.caka?.available ? shops.caka.url : shops.shopee?.url);
-          if (autoLink) buyInput.value = autoLink;
-        }
+      } else {
+        if (!pinoutInput.value.trim()) autoFetchPinout(true);
+        if (datasheetInput && !datasheetInput.value.trim()) autoFetchDatasheet(true);
       }
     }
 
@@ -206,8 +197,13 @@
 
       const actions = document.getElementById('pinoutActionLinks');
       actions.innerHTML = `
-        ${p.datasheet ? `<a href="${p.datasheet}" target="_blank" class="flex-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="file-text" class="w-4 h-4"></i> Mở Datasheet PDF</a>` : ''}
-        <a href="https://www.google.com/search?q=${encodeURIComponent(p.name + ' datasheet pdf')}" target="_blank" class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="search" class="w-4 h-4"></i> Tra Google Datasheet</a>
+        ${p.datasheet
+          ? `<a href="${p.datasheet}" target="_blank" rel="noopener noreferrer" class="flex-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="file-text" class="w-4 h-4"></i> Mở Datasheet PDF</a>`
+          : `<button type="button" id="btnPinoutModalAutoDs" onclick="autoFetchDatasheetForPart('${p.id}')" class="flex-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition"><i data-lucide="sparkles" class="w-4 h-4"></i> Auto tìm Datasheet PDF</button>`}
+        <button type="button" id="btnPinoutModalRefetchImg" onclick="refetchPinoutImgForPart('${p.id}')" class="px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition" title="Cào lại ảnh Pinout chuẩn từ server">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Quét lại ảnh
+        </button>
+        <a href="https://www.google.com/search?q=${encodeURIComponent(p.name + ' datasheet pdf')}" target="_blank" rel="noopener noreferrer" class="px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="search" class="w-4 h-4"></i> Google PDF</a>
       `;
 
       document.getElementById('pinoutModal').classList.remove('hidden');
@@ -380,14 +376,25 @@
       }
     }
 
+    function doesPinoutTitleMatchPart(title = '', url = '', partName = '') {
+      const clean = String(partName || '').trim().toLowerCase();
+      if (!clean) return false;
+      const compact = clean.replace(/[^a-z0-9]/g, '');
+      const noPrefix = compact.replace(/^(sn|mc|hd|dm|tc|hcf|hef|mm|cd)(?=74|40|45)/, '');
+      const hay = `${title} ${url}`.toLowerCase();
+      const hayCompact = hay.replace(/[^a-z0-9]/g, '');
+      return hay.includes(clean) || (compact && hayCompact.includes(compact)) || (noPrefix.length >= 4 && hayCompact.includes(noPrefix));
+    }
+
     async function fetchPinoutImageForPart(name, pkg = '') {
       if (!name) return null;
       const local = lookupComponentKnowledge(name);
       if (local && local.pinout) return local.pinout;
 
-      if (pinoutServerUrl) {
+      const baseServer = String(pinoutServerUrl || '').trim().replace(/\/+$/, '');
+      if (baseServer) {
         try {
-          const res = await fetch(`${pinoutServerUrl}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(3000) });
+          const res = await fetch(`${baseServer}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(10000) });
           if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data) && data.length > 0 && data[0].link) {
@@ -398,7 +405,7 @@
           const refUrl = await refreshTunnelUrlFromFirebase();
           if (refUrl) {
             try {
-              const res2 = await fetch(`${pinoutServerUrl}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(3000) });
+              const res2 = await fetch(`${refUrl.replace(/\/+$/, '')}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(10000) });
               if (res2.ok) {
                 const data2 = await res2.json();
                 if (Array.isArray(data2) && data2.length > 0 && data2[0].link) return data2[0].link;
@@ -409,20 +416,190 @@
       }
 
       try {
-        const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(name + ' pinout')}&gsrlimit=4&prop=imageinfo&iiprop=url|thumburl&iiurlwidth=500&format=json&origin=*`;
-        const res = await fetch(wikiUrl, { signal: AbortSignal.timeout(3000) });
+        const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(name + ' pinout')}&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|thumburl&iiurlwidth=500&format=json&origin=*`;
+        const res = await fetch(wikiUrl, { signal: AbortSignal.timeout(4000) });
         const data = await res.json();
         if (data && data.query && data.query.pages) {
           for (const pageId in data.query.pages) {
             const p = data.query.pages[pageId];
-            if (p.imageinfo && p.imageinfo[0] && p.imageinfo[0].url) {
-              return p.imageinfo[0].url;
+            const info = p.imageinfo && p.imageinfo[0];
+            if (info && info.url && doesPinoutTitleMatchPart(p.title || '', info.url, name)) {
+              return info.thumburl || info.url;
             }
           }
         }
       } catch(e) {}
 
       return null;
+    }
+
+    async function refetchPinoutImgForPart(partId) {
+      const p = parts.find(x => x.id === partId);
+      if (!p) return;
+      const btn = document.getElementById('btnPinoutModalRefetchImg');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Đang quét...';
+        if (window.lucide) lucide.createIcons();
+      }
+      try {
+        const baseServer = String(pinoutServerUrl || '').trim().replace(/\/+$/, '');
+        let newUrl = null;
+        if (baseServer) {
+          const res = await fetch(`${baseServer}/api/pinout?name=${encodeURIComponent(p.name)}&pkg=${encodeURIComponent(p.package || '')}`, { signal: AbortSignal.timeout(10000) });
+          if (res.ok) {
+            const items = await res.json();
+            if (Array.isArray(items) && items.length > 0 && items[0].link) newUrl = items[0].link;
+          }
+        }
+        if (!newUrl) newUrl = await fetchPinoutImageForPart(p.name, p.package || '');
+        if (newUrl) {
+          p.pinout = newUrl;
+          saveData();
+          openPinoutModal(p.id);
+        } else {
+          alert(`Chưa tìm thấy ảnh Pinout khớp cho "${p.name}". Bạn có thể vào Sửa linh kiện và dán ảnh Ctrl + V trực tiếp nhé!`);
+        }
+      } catch (e) {
+        alert('Lỗi kết nối Server / Cloudflare Worker khi quét lại ảnh.');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Quét lại ảnh';
+          if (window.lucide) lucide.createIcons();
+        }
+      }
+    }
+
+    async function fetchDatasheetForPart(name, pkg = '') {
+      if (!name) return { ok: false, best: null, items: [] };
+      const local = lookupComponentKnowledge(name);
+      if (local && local.datasheet) {
+        const item = { url: local.datasheet, title: `${name} Datasheet (Từ điển IC)`, brand: '', model: name, package: local.pkg || pkg, source: 'local' };
+        return { ok: true, best: item, items: [item] };
+      }
+
+      const baseServer = String(pinoutServerUrl || '').trim().replace(/\/+$/, '');
+      if (baseServer) {
+        try {
+          const res = await fetch(`${baseServer}/api/datasheet?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(10000) });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && Array.isArray(data.items) && data.items.length > 0) {
+              return { ok: true, best: data.best || data.items[0], items: data.items };
+            }
+          }
+        } catch (e) {}
+      }
+
+      try {
+        if (!window.__wiki74Cache) {
+          const cRes = await fetch('wiki_7400_cache.json', { signal: AbortSignal.timeout(2500) });
+          if (cRes.ok) window.__wiki74Cache = await cRes.json();
+        }
+        if (window.__wiki74Cache) {
+          const cands = normalize74Candidates(name);
+          for (const cand of cands) {
+            if (window.__wiki74Cache[cand] && window.__wiki74Cache[cand].datasheet) {
+              const it = { url: window.__wiki74Cache[cand].datasheet, title: `${name} Datasheet (Wikipedia 7400)`, brand: '', model: name, package: pkg, source: 'wiki_7400' };
+              return { ok: true, best: it, items: [it] };
+            }
+          }
+        }
+      } catch (e) {}
+
+      return { ok: false, best: null, items: [] };
+    }
+
+    function selectDatasheetLink(url) {
+      const dsInput = document.getElementById('partDatasheet');
+      if (dsInput) dsInput.value = url ? url.trim() : '';
+      const box = document.getElementById('datasheetAutoResults');
+      if (box) box.classList.add('hidden');
+    }
+
+    async function autoFetchDatasheet(silent = false) {
+      const name = document.getElementById('partName')?.value?.trim() || '';
+      const pkg = document.getElementById('partPackage')?.value?.trim() || '';
+      const dsInput = document.getElementById('partDatasheet');
+      if (silent && dsInput && dsInput.value.trim()) return;
+      if (!name) {
+        if (!silent) {
+          alert('Nhập mã linh kiện trước đã bạn ơi!');
+          document.getElementById('partName')?.focus();
+        }
+        return;
+      }
+
+      const btn = document.getElementById('btnAutoDatasheet');
+      const box = document.getElementById('datasheetAutoResults');
+      const list = document.getElementById('datasheetAutoList');
+      const statusEl = document.getElementById('datasheetResultStatus');
+
+      if (!silent && btn && box && list && statusEl) {
+        btn.disabled = true;
+        btn.innerHTML = '<i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i> Đang tìm PDF...';
+        box.classList.remove('hidden');
+        statusEl.textContent = '';
+        list.innerHTML = '<p class="text-[11px] text-slate-400 text-center py-2 flex items-center justify-center gap-1.5"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-sky-400"></i> Đang cào Datasheet PDF chính hãng (TI, Espressif, LCSC)...</p>';
+        if (window.lucide) lucide.createIcons();
+      }
+
+      const ds = await fetchDatasheetForPart(name, pkg);
+
+      if (ds.ok && ds.best) {
+        if (dsInput && (!dsInput.value.trim() || silent)) {
+          dsInput.value = ds.best.url;
+        }
+        if (!silent && statusEl && list) {
+          statusEl.innerHTML = `<span class="text-emerald-400 font-medium">✓ Tìm thấy ${ds.items.length} Datasheet PDF chính hãng:</span>`;
+          list.innerHTML = ds.items.map((it) => `
+            <div class="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700/80 rounded-lg px-2 py-1.5 text-[11px]">
+              <div class="min-w-0 flex-1">
+                <p class="text-slate-200 font-medium truncate" title="${(it.title || '').replace(/"/g, '&quot;')}">${it.title || it.url}</p>
+                <p class="text-[10px] text-sky-400 font-mono truncate">${it.source || ''}</p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <a href="${it.url}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-600 text-[10px]">Mở PDF</a>
+                <button type="button" onclick="selectDatasheetLink(${JSON.stringify(it.url).replace(/"/g, '&quot;')})" class="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[10px]">Chọn</button>
+              </div>
+            </div>
+          `).join('');
+        }
+      } else if (!silent && statusEl && list) {
+        statusEl.innerHTML = `<span class="text-amber-400">Không tìm thấy PDF tự động cho "${name}".</span>`;
+        list.innerHTML = `<p class="text-[11px] text-slate-400">Hãy bấm nút <button type="button" onclick="searchGoogle('datasheet')" class="text-sky-400 underline">Tìm PDF</button> trên Google hoặc kiểm tra URL Server/Cloudflare Worker.</p>`;
+      }
+
+      if (!silent && btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<i data-lucide="sparkles" class="w-3 h-3"></i> Auto tìm PDF';
+        if (window.lucide) lucide.createIcons();
+      }
+    }
+
+    async function autoFetchDatasheetForPart(partId) {
+      const p = parts.find(x => x.id === partId);
+      if (!p) return;
+      const btn = document.getElementById('btnPinoutModalAutoDs');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Đang tìm PDF...';
+        if (window.lucide) lucide.createIcons();
+      }
+      const ds = await fetchDatasheetForPart(p.name, p.package || '');
+      if (ds.ok && ds.best) {
+        p.datasheet = ds.best.url;
+        saveData();
+        renderParts();
+        openPinoutModal(p.id);
+      } else {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i data-lucide="sparkles" class="w-4 h-4"></i> Không thấy PDF';
+          if (window.lucide) lucide.createIcons();
+        }
+      }
     }
 
     async function fetchDescForPart(name) {
@@ -519,36 +696,37 @@
       let items = [];
       let sourceName = '';
 
-      // 1. Thử gọi Python Local Server (Laptop / Pi 5)
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
-        const res = await fetch(`${pinoutServerUrl}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: controller.signal });
-        clearTimeout(timeoutId);
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) {
-            items = data;
-            sourceName = 'Local Server (Toàn mạng)';
+      // 1. Thử gọi Server / Cloudflare Worker (tăng timeout 10s để đủ quét WP + Bing + Wikimedia)
+      const baseServer = String(pinoutServerUrl || '').trim().replace(/\/+$/, '');
+      if (baseServer) {
+        try {
+          const res = await fetch(`${baseServer}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(10000) });
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data) && data.length > 0) {
+              items = data;
+              sourceName = 'Server / Cloudflare Worker';
+            }
           }
+        } catch (e) {
+          console.log('Server pinout error, chuyển sang Wikimedia...', e);
         }
-      } catch (e) {
-        console.log('Local Server offline, chuyển sang Wikimedia...');
       }
 
-      // 2. Fallback sang Wikimedia Commons nếu server chưa bật
+      // 2. Fallback sang Wikimedia Commons (vẫn lọc khớp tên linh kiện)
       if (items.length === 0) {
         try {
-          const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(name + ' pinout')}&gsrlimit=6&prop=imageinfo&iiprop=url|thumburl&iiurlwidth=400&format=json&origin=*`;
-          const res = await fetch(wikiUrl);
+          const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(name + ' pinout')}&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|thumburl&iiurlwidth=400&format=json&origin=*`;
+          const res = await fetch(wikiUrl, { signal: AbortSignal.timeout(4500) });
           const data = await res.json();
           if (data && data.query && data.query.pages) {
             for (const pageId in data.query.pages) {
               const p = data.query.pages[pageId];
-              if (p.imageinfo && p.imageinfo[0]) {
+              const info = p.imageinfo && p.imageinfo[0];
+              if (info && info.url && doesPinoutTitleMatchPart(p.title || '', info.url, name)) {
                 items.push({
-                  link: p.imageinfo[0].url,
-                  thumb: p.imageinfo[0].thumburl || p.imageinfo[0].url,
+                  link: info.thumburl || info.url,
+                  thumb: info.thumburl || info.url,
                   title: p.title
                 });
               }
