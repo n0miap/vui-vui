@@ -30,17 +30,26 @@
         updateSyncBadge('syncing');
         const res = await fetch(cloudUrl);
         const data = await res.json();
-        if (data && data.tunnelUrl && typeof data.tunnelUrl === 'string' && data.tunnelUrl.startsWith('https://')) {
+        if (data && data.workerUrl && typeof data.workerUrl === 'string' && data.workerUrl.startsWith('https://')) {
+          const workerU = data.workerUrl.trim().replace(/\/$/, '');
+          if (pinoutServerUrl !== workerU) {
+            console.log(`[Cloud Sync] Cập nhật Cloudflare Worker 24/7: ${workerU}`);
+            pinoutServerUrl = workerU;
+            localStorage.setItem('ee_pinout_server_url', pinoutServerUrl);
+            const sInput = document.getElementById('pinoutServerUrlInput');
+            if (sInput) sInput.value = pinoutServerUrl;
+          }
+        } else if (data && data.tunnelUrl && typeof data.tunnelUrl === 'string' && data.tunnelUrl.startsWith('https://')) {
           const cloudTunnel = data.tunnelUrl.trim();
+          const hasWorker = pinoutServerUrl && pinoutServerUrl.includes('workers.dev');
           const isRemote = window.location.protocol === 'https:' || !window.location.hostname.match(/^(localhost|127\.0\.0\.1)$/);
-          if (isRemote || !pinoutServerUrl || pinoutServerUrl.includes('trycloudflare.com')) {
+          if (!hasWorker && (isRemote || !pinoutServerUrl || pinoutServerUrl.includes('trycloudflare.com'))) {
             if (pinoutServerUrl !== cloudTunnel) {
               console.log(`[Auto-Tunnel] Cập nhật Server Cào Ảnh từ Firebase: ${cloudTunnel}`);
               pinoutServerUrl = cloudTunnel;
               localStorage.setItem('ee_pinout_server_url', pinoutServerUrl);
               const sInput = document.getElementById('pinoutServerUrlInput');
               if (sInput) sInput.value = pinoutServerUrl;
-              if (typeof onBedlightTunnelUpdated === 'function') onBedlightTunnelUpdated();
             }
           }
         }
@@ -170,6 +179,9 @@
           badge.className = 'text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded font-mono';
         } else if (serverUrl.includes('localhost') || serverUrl.includes('127.0.0.1')) {
           badge.textContent = 'Laptop (Local)';
+          badge.className = 'text-[10px] text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono';
+        } else if (serverUrl.includes('workers.dev')) {
+          badge.textContent = 'Cloudflare Worker 24/7';
           badge.className = 'text-[10px] text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono';
         } else if (serverUrl.includes('trycloudflare.com')) {
           badge.textContent = 'Cloudflare HTTPS';

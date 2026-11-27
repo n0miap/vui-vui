@@ -661,16 +661,18 @@
 
         <!-- TAB 2: SERVER CÀO ẢNH & ĐIỆN THOẠI -->
         <div id="settingsTabPane_server" class="hidden flex flex-col gap-3">
-          <!-- Hộp thông báo Auto-Handshake -->
+          <!-- Hộp thông báo Zero-Laptop -->
           <div class="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 flex flex-col gap-1.5">
             <div class="flex items-center justify-between">
               <span class="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                <i data-lucide="zap" class="w-4 h-4"></i> Tự Động Bắt Tay Cloud (Không Cần Copy Link!)
+                <i data-lucide="zap" class="w-4 h-4"></i> Chế Độ Không Cần Laptop (Local SD + Firebase 24/7)
               </span>
-              <span class="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded font-mono font-medium">Auto 100%</span>
+              <span class="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded font-mono font-medium">24/7 Ready</span>
             </div>
             <p class="text-xs text-slate-300 leading-relaxed">
-              ⚡ <b>Bạn không cần copy hay dán link thủ công mỗi ngày nữa!</b> Mỗi khi mở máy tính, Server sẽ tự động đẩy link HTTPS mới lên Firebase. Điện thoại mở trang web lên sẽ <b>tự nhận diện và kết nối thẳng</b> vào Laptop.
+              • <b>Ở nhà (Wi-Fi):</b> Mở thẳng <code>http://192.168.100.205</code> (chạy trực tiếp trên thẻ SD của ESP32).<br>
+              • <b>Ra ngoài 4G:</b> Mở App / GitHub Pages là ESP32 tự nhận lệnh qua <b>Firebase Bridge</b> — không cần bật Laptop hay Cloudflare Tunnel!<br>
+              • Để <b>cào ảnh Pinout &amp; giá 4 shop</b> khi tắt Laptop, triển khai miễn phí <code>cloudflare_worker/worker.js</code> rồi dán link <code>workers.dev</code> vào ô dưới.
             </p>
           </div>
 
@@ -678,11 +680,11 @@
           <div class="bg-slate-800/70 border border-emerald-500/30 rounded-xl p-3 flex flex-col gap-2">
             <div class="flex items-center justify-between">
               <label class="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
-                <i data-lucide="server" class="w-4 h-4"></i> Địa Chỉ Server Cào Ảnh:
+                <i data-lucide="server" class="w-4 h-4"></i> Server Cào Ảnh Pinout &amp; 4 Shop:
               </label>
               <span id="currentServerTypeBadge" class="text-[10px] text-sky-300 bg-sky-500/20 px-1.5 py-0.5 rounded font-mono">Tự động nhận</span>
             </div>
-            <input id="pinoutServerUrlInput" type="text" placeholder="http://localhost:5000 hoặc https://...trycloudflare.com" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none font-mono">
+            <input id="pinoutServerUrlInput" type="text" placeholder="https://ee-lab-scraper.tenban.workers.dev hoặc http://localhost:5000" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none font-mono">
             <div class="flex gap-2">
               <button onclick="savePinoutServerConfig()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-1.5 rounded-lg text-xs transition">Lưu Địa Chỉ</button>
               <button onclick="testPinoutServerConnection()" class="bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded-lg text-xs transition">Kiểm tra kết nối</button>
@@ -1858,16 +1860,16 @@
     <!-- ================= CÁC THƯ VIỆN & MODULE CODE (GIỐNG #INCLUDE TRONG ARDUINO/ESP32) ================= -->
   <script src="js/ai_cache.js?v=2.1.12"></script>
   <script src="js/data.js?v=2.1.12"></script>
-  <script src="js/cloud.js?v=2.2.1"></script>
+  <script src="js/cloud.js?v=3.0.0"></script>
   <script src="js/ai.js?v=2.1.12"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>
-  <script src="js/pinout.js?v=2.1.12"></script>
+  <script src="js/pinout.js?v=3.0.0"></script>
   <script src="js/boxes.js?v=2.1.12"></script>
   <script src="js/projects.js?v=2.1.12"></script>
   <script src="js/batch_scan.js?v=2.1.12"></script>
   <script src="js/achievement74.js?v=2.1.12"></script>
-  <script src="js/bedlight.js?v=2.3.1"></script>
+  <script src="js/bedlight.js?v=3.0.0"></script>
   <script src="js/app.js?v=2.2.1"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {

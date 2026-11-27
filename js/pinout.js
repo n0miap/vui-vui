@@ -273,15 +273,17 @@
       try {
         const res = await fetch(cloudUrl, { cache: 'no-store' });
         const data = await res.json();
-        if (data && data.tunnelUrl && typeof data.tunnelUrl === 'string' && data.tunnelUrl.startsWith('https://')) {
-          const newUrl = data.tunnelUrl.trim();
-          if (newUrl !== pinoutServerUrl) {
-            console.log('[Auto-Tunnel] Cap nhat Tunnel URL tu Cloud: ' + newUrl);
-            pinoutServerUrl = newUrl;
+        const cand = (data && typeof data.workerUrl === 'string' && data.workerUrl.startsWith('https://'))
+          ? data.workerUrl.trim().replace(/\/$/, '')
+          : ((data && typeof data.tunnelUrl === 'string' && data.tunnelUrl.startsWith('https://')) ? data.tunnelUrl.trim().replace(/\/$/, '') : '');
+        if (cand && (!pinoutServerUrl || !pinoutServerUrl.includes('workers.dev') || cand.includes('workers.dev'))) {
+          if (cand !== pinoutServerUrl) {
+            console.log('[Auto-Sync] Cap nhat Scraper URL tu Cloud: ' + cand);
+            pinoutServerUrl = cand;
             localStorage.setItem('ee_pinout_server_url', pinoutServerUrl);
             const sInput = document.getElementById('pinoutServerUrlInput');
             if (sInput) sInput.value = pinoutServerUrl;
-            return newUrl;
+            return cand;
           }
         }
       } catch(e) {}
@@ -297,21 +299,26 @@
 
       if (url.startsWith('https://')) {
         if (cloudUrl) {
+          const patchPayload = url.includes('workers.dev')
+            ? { workerUrl: url, workerUpdatedAt: new Date().toISOString() }
+            : { tunnelUrl: url, tunnelUpdatedAt: new Date().toISOString() };
           try {
             await fetch(cloudUrl, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ tunnelUrl: url, tunnelUpdatedAt: new Date().toISOString() })
+              body: JSON.stringify(patchPayload)
             });
           } catch(e) {}
         }
-        try {
-          await fetch('http://localhost:5000/api/tunnel/config', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fixedUrl: url })
-          });
-        } catch(e) {}
+        if (window.location.port === '5000') {
+          try {
+            await fetch('http://localhost:5000/api/tunnel/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ fixedUrl: url })
+            });
+          } catch(e) {}
+        }
       }
 
       testPinoutServerConnection();

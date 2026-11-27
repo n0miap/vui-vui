@@ -1,5 +1,5 @@
 // =========================================================================
-// MODULE: SMART BEDLIGHT & FFT PRO (TÍCH HỢP GATEWAY LAN / CLOUDFLARE SSE)
+// MODULE: SMART BEDLIGHT & FFT PRO (3 CHẾ ĐỘ: DIRECT ESP32 / GATEWAY / FIREBASE 24/7)
 // =========================================================================
 
 const BL_ACTIONS = [
@@ -37,17 +37,37 @@ function blIsHostedRemote() {
   );
 }
 
-function getBedlightApiBase() {
+function getBedlightTransportMode() {
+  if (window.location.port === '5000') return 'gateway';
   if (
-    window.location.port === '5000' ||
-    (window.location.protocol === 'https:' && !blIsHostedRemote())
+    window.location.protocol === 'http:' &&
+    window.location.hostname &&
+    !window.location.hostname.match(/^(localhost|127\.0\.0\.1)$/i)
   ) {
+    return 'direct';
+  }
+  return 'firebase';
+}
+
+function blGetFirebaseBase() {
+  const baseCloud = (typeof cloudUrl !== 'undefined' && cloudUrl)
+    ? cloudUrl
+    : (typeof DEFAULT_CLOUD_URL !== 'undefined'
+        ? DEFAULT_CLOUD_URL
+        : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2.json');
+  const trimmed = baseCloud.trim().replace(/\.json$/i, '');
+  return trimmed + '/bedlight';
+}
+
+function getBedlightApiBase() {
+  const mode = getBedlightTransportMode();
+  if (mode === 'direct' || mode === 'gateway') {
     return window.location.origin;
   }
-  if (typeof pinoutServerUrl !== 'undefined' && pinoutServerUrl) {
+  if (typeof pinoutServerUrl !== 'undefined' && pinoutServerUrl && pinoutServerUrl.includes(':5000')) {
     return pinoutServerUrl.replace(/\/$/, '');
   }
-  return 'http://localhost:5000';
+  return 'http://' + getBedlightFallbackHost();
 }
 
 function getBedlightFallbackHost() {
@@ -65,30 +85,7 @@ async function blFetchWithTimeout(url, options = {}, timeoutMs = 6000) {
 }
 
 async function blRefreshTunnelFast() {
-  const baseCloud = (typeof cloudUrl !== 'undefined' && cloudUrl)
-    ? cloudUrl
-    : (typeof DEFAULT_CLOUD_URL !== 'undefined'
-        ? DEFAULT_CLOUD_URL
-        : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2.json');
-  const tunnelEndpoint = baseCloud.replace(/\/ee_lab_v2\.json$/i, '/ee_lab_v2/tunnelUrl.json').replace(/([^:])\/\/+/g, '$1/');
-  const finalEndpoint = tunnelEndpoint.endsWith('tunnelUrl.json')
-    ? tunnelEndpoint
-    : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2/tunnelUrl.json';
-
-  try {
-    const res = await blFetchWithTimeout(finalEndpoint, { cache: 'no-store' }, 5000);
-    if (!res.ok) return null;
-    const raw = await res.json();
-    if (typeof raw === 'string' && raw.trim().startsWith('https://')) {
-      const freshUrl = raw.trim().replace(/\/$/, '');
-      if (typeof pinoutServerUrl !== 'undefined') pinoutServerUrl = freshUrl;
-      localStorage.setItem('ee_pinout_server_url', freshUrl);
-      const sInput = blEl('pinoutServerUrlInput');
-      if (sInput) sInput.value = freshUrl;
-      return freshUrl;
-    }
-  } catch (e) {}
-  return null;
+  return blGetFirebaseBase();
 }
 
 function blEl(id) {
@@ -495,75 +492,120 @@ async function ensureBedlightGatewayAndConnect() {
   const lanLink = blEl('blLanFallbackLink');
   if (lanLink) lanLink.href = 'http://' + getBedlightFallbackHost();
 
-  const curBase = getBedlightApiBase();
-  if (
-    blIsHostedRemote() &&
-    (!curBase || curBase.startsWith('http://') || curBase.includes('trycloudflare.com'))
-  ) {
-    await blRefreshTunnelFast();
-  }
-
   await blRefreshStatus(true);
   startBedlightRealtime();
   if (!blWxLoaded) {
     blWxLoaded = true;
     blLoadWeather(false);
   }
+  if (blSubTab === 1) blLoadOtaTargets();
   if (blSubTab === 2) blLoadIrList();
   if (blSubTab === 3) blLoadGifs();
   if (blSubTab === 4) blLoadLogs();
 }
 
-function startBedlightRealtime() {
-  stopBedlightRealtime();
-  const base = getBedlightApiBase();
-  if (window.location.protocol === 'https:' && base.startsWith('http://')) {
-    return;
-  }
+let blWs = null;
+function blSetConnBadge(text, state = 'ok') {
   const badge = blEl('blConnBadge');
-  try {
-    blSse = new EventSource(base + '/api/bedlight/stream');
-    blSse.onopen = () => {
-      if (badge) {
-        badge.textContent = 'SSE Realtime';
-        badge.className = 'text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-medium';
-      }
-    };
-    blSse.onmessage = (ev) => {
-      try {
-        if (!ev.data || ev.data === '{}') return;
-        const data = JSON.parse(ev.data);
-        blApplyStatus(data);
-        const banner = blEl('blOfflineBanner');
-        if (banner) banner.classList.add('hidden');
-      } catch (e) {}
-    };
-    blSse.onerror = async () => {
-      if (badge) {
-        badge.textContent = 'Polling (3s)';
-        badge.className = 'text-[11px] px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 font-medium';
-      }
-      if (blIsHostedRemote()) {
-        const fresh = await blRefreshTunnelFast();
-        if (fresh && fresh !== base && blCurrentApp === 'bedlight') {
-          startBedlightRealtime();
-          return;
-        }
-      }
-      if (!blPollTimer) {
-        blPollTimer = setInterval(() => {
-          if (blCurrentApp === 'bedlight') blRefreshStatus(false);
-        }, 3000);
-      }
-    };
-  } catch (e) {
-    blPollTimer = setInterval(() => {
-      if (blCurrentApp === 'bedlight') blRefreshStatus(false);
-    }, 3000);
+  if (!badge) return;
+  badge.textContent = text;
+  if (state === 'ok') {
+    badge.className = 'text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-medium';
+  } else if (state === 'warn') {
+    badge.className = 'text-[11px] px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 font-medium';
+  } else {
+    badge.className = 'text-[11px] px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-300 font-medium';
   }
 }
 
+function startBedlightRealtime() {
+  stopBedlightRealtime();
+  const mode = getBedlightTransportMode();
+  const base = getBedlightApiBase();
+
+  if (mode === 'direct') {
+    try {
+      blWs = new WebSocket(`ws://${window.location.hostname}:81/`);
+      blWs.onopen = () => blSetConnBadge('Direct LAN WS', 'ok');
+      blWs.onmessage = (ev) => {
+        try {
+          if (!ev.data) return;
+          blApplyStatus(JSON.parse(ev.data));
+          const banner = blEl('blOfflineBanner');
+          if (banner) banner.classList.add('hidden');
+        } catch (e) {}
+      };
+      blWs.onerror = () => blSetConnBadge('LAN Polling (2s)', 'warn');
+      blWs.onclose = () => {
+        blSetConnBadge('LAN Polling (2s)', 'warn');
+        if (!blPollTimer) {
+          blPollTimer = setInterval(() => {
+            if (blCurrentApp === 'bedlight') blRefreshStatus(false);
+          }, 2000);
+        }
+      };
+      return;
+    } catch (e) {}
+  }
+
+  if (mode === 'gateway') {
+    try {
+      blSse = new EventSource(base + '/api/bedlight/stream');
+      blSse.onopen = () => blSetConnBadge('Gateway SSE', 'ok');
+      blSse.onmessage = (ev) => {
+        try {
+          if (!ev.data || ev.data === '{}') return;
+          blApplyStatus(JSON.parse(ev.data));
+          const banner = blEl('blOfflineBanner');
+          if (banner) banner.classList.add('hidden');
+        } catch (e) {}
+      };
+      blSse.onerror = () => {
+        blSetConnBadge('Gateway Polling', 'warn');
+        if (!blPollTimer) {
+          blPollTimer = setInterval(() => {
+            if (blCurrentApp === 'bedlight') blRefreshStatus(false);
+          }, 3000);
+        }
+      };
+      return;
+    } catch (e) {}
+  }
+
+  // Chế độ Firebase 24/7 (không cần bật Laptop)
+  const fbBase = blGetFirebaseBase();
+  try {
+    blSse = new EventSource(fbBase + '/status.json');
+    blSse.addEventListener('put', (ev) => {
+      try {
+        const pkg = JSON.parse(ev.data);
+        if (pkg && pkg.data && typeof pkg.data === 'object') {
+          if (pkg.path === '/' || !pkg.path) {
+            blApplyStatus(pkg.data);
+          } else {
+            blRefreshStatus(false);
+          }
+          const age = pkg.data.epoch ? Math.abs(Math.floor(Date.now() / 1000) - Number(pkg.data.epoch)) : 0;
+          blSetConnBadge(age < 45 ? 'Firebase 24/7' : 'ESP32 Ngoại tuyến', age < 45 ? 'ok' : 'warn');
+          const banner = blEl('blOfflineBanner');
+          if (banner) banner.classList.add('hidden');
+        }
+      } catch (e) {}
+    });
+    blSse.addEventListener('patch', () => blRefreshStatus(false));
+    blSse.onerror = () => blSetConnBadge('Firebase Polling', 'warn');
+  } catch (e) {}
+
+  blPollTimer = setInterval(() => {
+    if (blCurrentApp === 'bedlight') blRefreshStatus(false);
+  }, 12000);
+}
+
 function stopBedlightRealtime() {
+  if (blWs) {
+    try { blWs.close(); } catch (e) {}
+    blWs = null;
+  }
   if (blSse) {
     try { blSse.close(); } catch (e) {}
     blSse = null;
@@ -575,10 +617,6 @@ function stopBedlightRealtime() {
 }
 
 async function blManualReconnect() {
-  await blRefreshTunnelFast();
-  if (typeof refreshTunnelUrlFromFirebase === 'function') {
-    await refreshTunnelUrlFromFirebase();
-  }
   await blRefreshStatus(true);
   startBedlightRealtime();
 }
@@ -601,46 +639,57 @@ function blShowTab(idx) {
   if (idx === 4) blLoadLogs();
 }
 
-async function blFetch(path, options = {}, allowRetry = true) {
-  let base = getBedlightApiBase();
-  if (window.location.protocol === 'https:' && base.startsWith('http://')) {
-    const fresh = await blRefreshTunnelFast();
-    if (fresh) base = fresh;
-  }
+async function blSendFirebaseCmd(payload) {
+  const fbBase = blGetFirebaseBase();
+  const body = Object.assign({
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  }, payload);
+  const res = await blFetchWithTimeout(fbBase + '/cmd.json', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }, 6000);
+  if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+  return res;
+}
 
-  const expectsJson = path === 'status' || path === 'weather' || path === 'gifs' || path === 'ir/list';
-  try {
-    const res = await blFetchWithTimeout(base + '/api/bedlight/' + path, options, 8000);
-    const ctype = (res.headers.get('content-type') || '').toLowerCase();
-    if (!res.ok || (expectsJson && ctype.includes('text/html'))) {
-      throw new Error(`HTTP ${res.status} từ Gateway`);
-    }
-    return res;
-  } catch (err) {
-    if (allowRetry) {
-      const updated = await blRefreshTunnelFast();
-      const altBase = updated || base;
-      if (altBase && altBase !== base) {
-        const res2 = await blFetchWithTimeout(altBase + '/api/bedlight/' + path, options, 8000);
-        const ctype2 = (res2.headers.get('content-type') || '').toLowerCase();
-        if (!res2.ok || (expectsJson && ctype2.includes('text/html'))) {
-          throw new Error(`HTTP ${res2.status} từ Gateway mới`);
-        }
-        return res2;
-      }
-    }
-    throw err;
-  }
+async function blFetch(path, options = {}) {
+  const mode = getBedlightTransportMode();
+  const base = getBedlightApiBase();
+  const prefix = (mode === 'direct') ? '/api/' : '/api/bedlight/';
+  const res = await blFetchWithTimeout(base + prefix + path, options, 8000);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res;
 }
 
 async function blPostForm(path, obj) {
+  if (getBedlightTransportMode() === 'firebase') {
+    if (path === 'control') return blSendFirebaseCmd(Object.assign({ op: 'control' }, obj));
+    if (path === 'scene') return blSendFirebaseCmd({ op: 'scene', scene: obj.scene });
+    if (path === 'sleeptimer') return blSendFirebaseCmd({ op: 'sleeptimer', min: Number(obj.min || 0) });
+    if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, obj));
+    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, obj));
+    if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, obj));
+    if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: obj.lat, lon: obj.lon });
+    if (path === 'ir/action') {
+      const r = await blSendFirebaseCmd({ op: 'ir_action', op2: obj.op, idx: obj.idx, hex: obj.hex });
+      setTimeout(() => blLoadIrList(), 900);
+      return r;
+    }
+    if (path === 'gifs/play') return blSendFirebaseCmd({ op: 'gif_play', name: obj.name });
+    if (path === 'logs/clear') return blSendFirebaseCmd({ op: 'logs_clear' });
+    if (path === 'gifs/delete') {
+      alert('Xóa file GIF trên thẻ SD chỉ thực hiện khi mở trực tiếp http://' + getBedlightFallbackHost() + ' trong Wi-Fi nhà.');
+      return { ok: false };
+    }
+  }
   const body = new URLSearchParams(obj).toString();
   const res = await blFetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body
   });
-  setTimeout(() => blRefreshStatus(false), 120);
+  setTimeout(() => blRefreshStatus(false), 150);
   return res;
 }
 
@@ -799,21 +848,36 @@ function blApplyStatus(d) {
 }
 
 async function blRefreshStatus(showOfflineBanner = false) {
+  const mode = getBedlightTransportMode();
   try {
-    const res = await blFetch('status', { cache: 'no-store' });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) throw new Error(data.error || 'Lỗi Gateway');
+    let data = null;
+    if (mode === 'firebase') {
+      const res = await blFetchWithTimeout(blGetFirebaseBase() + '/status.json', { cache: 'no-store' }, 6000);
+      if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+      data = await res.json();
+      if (!data || typeof data.lamp === 'undefined') {
+        throw new Error('ESP32 chưa đẩy trạng thái lên Firebase');
+      }
+      const age = data.epoch ? Math.abs(Math.floor(Date.now() / 1000) - Number(data.epoch)) : 0;
+      blSetConnBadge(age < 45 ? 'Firebase 24/7' : 'ESP32 Ngoại tuyến', age < 45 ? 'ok' : 'warn');
+    } else {
+      const res = await blFetch('status', { cache: 'no-store' });
+      data = await res.json();
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'Lỗi ESP32');
+      if (mode === 'direct') blSetConnBadge('Direct LAN', 'ok');
+    }
     blApplyStatus(data);
     const banner = blEl('blOfflineBanner');
     if (banner) banner.classList.add('hidden');
     return true;
   } catch (e) {
     blUpdateHeaderChip(null, false);
+    if (mode === 'firebase') blSetConnBadge('Offline', 'bad');
     if (showOfflineBanner && blDomBuilt) {
       const banner = blEl('blOfflineBanner');
       const reason = blEl('blOfflineReason');
       if (banner) banner.classList.remove('hidden');
-      if (reason) reason.textContent = `${e.message || 'Không kết nối được Gateway'} (Gateway: ${getBedlightApiBase()})`;
+      if (reason) reason.textContent = `${e.message || 'Không kết nối được ESP32 Bedlight'}`;
     }
     return false;
   }
@@ -821,11 +885,17 @@ async function blRefreshStatus(showOfflineBanner = false) {
 
 async function blLoadWeather(force) {
   try {
-    if (force) await blScr('wx_refresh');
-    const r = await blFetch('weather');
+    const mode = getBedlightTransportMode();
+    if (force) {
+      await blScr('wx_refresh');
+      if (mode === 'firebase') await new Promise(r => setTimeout(r, 1800));
+    }
+    const r = (mode === 'firebase')
+      ? await blFetchWithTimeout(blGetFirebaseBase() + '/weather.json', { cache: 'no-store' }, 6000)
+      : await blFetch('weather');
     const w = await r.json();
     if (!blEl('blWxHourly')) return;
-    if (!w.valid) {
+    if (!w || !w.valid) {
       blEl('blWxHourly').innerHTML = '<div class="col-span-6 text-slate-400">Đang tải dữ liệu thời tiết...</div>';
       blEl('blWxDaily').innerHTML = '';
       return;
@@ -910,8 +980,12 @@ async function blSaveLoc() {
 
 async function blLoadIrList() {
   try {
-    const r = await blFetch('ir/list');
+    const mode = getBedlightTransportMode();
+    const r = (mode === 'firebase')
+      ? await blFetchWithTimeout(blGetFirebaseBase() + '/ir.json', { cache: 'no-store' }, 6000)
+      : await blFetch('ir/list');
     const d = await r.json();
+    if (!d) return;
     const st = blEl('blIrStatusMsg');
     if (d.learnIdx >= 0) {
       st.textContent = `>>> ĐANG CHỜ BẤM REMOTE CHO PHÍM #${d.learnIdx + 1} <<<`;
@@ -948,7 +1022,10 @@ async function blIrSet(idx, hex) {
 }
 
 async function blExportIr() {
-  const r = await blFetch('ir/export');
+  const mode = getBedlightTransportMode();
+  const r = (mode === 'firebase')
+    ? await blFetchWithTimeout(blGetFirebaseBase() + '/ir.json', { cache: 'no-store' }, 6000)
+    : await blFetch('ir/export');
   const txt = await r.text();
   const blob = new Blob([txt], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -960,6 +1037,9 @@ async function blExportIr() {
 }
 
 async function blImportIr() {
+  if (getBedlightTransportMode() === 'firebase') {
+    return alert('Khôi phục tệp .json cần thực hiện khi mở trực tiếp http://' + getBedlightFallbackHost() + ' trong Wi-Fi nhà.');
+  }
   const f = blEl('blIrFile').files[0];
   if (!f) return alert('Chọn tệp JSON sao lưu IR!');
   const r = await blFetch('ir/import', {
@@ -973,10 +1053,13 @@ async function blImportIr() {
 
 async function blLoadGifs() {
   try {
-    const r = await blFetch('gifs');
+    const mode = getBedlightTransportMode();
+    const r = (mode === 'firebase')
+      ? await blFetchWithTimeout(blGetFirebaseBase() + '/gifs.json', { cache: 'no-store' }, 6000)
+      : await blFetch('gifs');
     const d = await r.json();
     const el = blEl('blGifList');
-    if (!d.mounted) {
+    if (!d || !d.mounted) {
       el.innerHTML = '<div class="col-span-full text-xs text-slate-400">Chưa cắm thẻ microSD trên ESP32.</div>';
       return;
     }
@@ -985,15 +1068,19 @@ async function blLoadGifs() {
       return;
     }
     const base = getBedlightApiBase();
+    const rawPrefix = (mode === 'direct') ? '/api/' : '/api/bedlight/';
     el.innerHTML = d.files.map(f => {
       const safeName = encodeURIComponent(f.name);
       const jsName = f.name.replace(/'/g, "\\'");
+      const thumbHtml = (mode === 'firebase')
+        ? `<div class="w-full h-24 bg-slate-900 rounded-lg flex flex-col items-center justify-center text-cyan-400 border border-slate-800"><span class="text-xs font-mono font-bold">GIF</span><span class="text-[10px] text-slate-500 mt-1">Xem trước ở Wi-Fi nhà</span></div>`
+        : `<img src="${base}${rawPrefix}gifs/raw?name=${safeName}" loading="lazy" alt="${f.name}" class="w-full h-24 object-contain bg-black rounded-lg">`;
       return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-2 text-center">
-        <img src="${base}/api/bedlight/gifs/raw?name=${safeName}" loading="lazy" alt="${f.name}" class="w-full h-24 object-contain bg-black rounded-lg">
+        ${thumbHtml}
         <div class="text-xs break-all text-slate-200"><b>${f.name}</b> <span class="text-slate-400">(${Math.round(f.size / 1024)}KB)</span></div>
         <div class="flex justify-center gap-1.5 text-xs">
           <button onclick="blPlayGif('${jsName}')" class="px-2.5 py-1 rounded bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Phát</button>
-          <button onclick="blDelGif('${jsName}')" class="px-2.5 py-1 rounded bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa</button>
+          ${mode === 'firebase' ? '' : `<button onclick="blDelGif('${jsName}')" class="px-2.5 py-1 rounded bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa</button>`}
         </div>
       </div>`;
     }).join('');
@@ -1001,9 +1088,14 @@ async function blLoadGifs() {
 }
 
 async function blUploadGifs() {
+  const mode = getBedlightTransportMode();
+  if (mode === 'firebase') {
+    return alert('Tải tệp .gif lên thẻ SD cần mở trực tiếp http://' + getBedlightFallbackHost() + ' khi chung Wi-Fi nhà.');
+  }
   const files = Array.from(blEl('blGifFile').files || []);
   if (!files.length) return alert('Chọn ít nhất 1 tệp .gif!');
   const base = getBedlightApiBase();
+  const prefix = (mode === 'direct') ? '/api/' : '/api/bedlight/';
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     await new Promise(res => {
@@ -1017,7 +1109,7 @@ async function blUploadGifs() {
       };
       xhr.onload = () => res();
       xhr.onerror = () => res();
-      xhr.open('POST', base + '/api/bedlight/gifs/upload');
+      xhr.open('POST', base + prefix + 'gifs/upload');
       xhr.send(fd);
     });
   }
@@ -1039,8 +1131,16 @@ function blPlayGif(n) {
 
 async function blLoadLogs() {
   try {
-    const r = await blFetch('logs');
-    const txt = await r.text();
+    const mode = getBedlightTransportMode();
+    let txt = '';
+    if (mode === 'firebase') {
+      const r = await blFetchWithTimeout(blGetFirebaseBase() + '/logs.json', { cache: 'no-store' }, 6000);
+      const d = await r.json();
+      txt = (d && d.csv) ? String(d.csv) : '';
+    } else {
+      const r = await blFetch('logs');
+      txt = await r.text();
+    }
     blCachedLogs = txt.trim().split('\n').slice(1).filter(Boolean).map(l => {
       const p = l.split(',');
       const lampBr = parseInt(p[6], 10) || 0;
@@ -1277,8 +1377,15 @@ function blRenderSleepAndUsageAnalysis(allRows) {
 }
 
 async function blDownloadCsv() {
-  const r = await blFetch('logs?download=1');
-  const txt = await r.text();
+  let txt = '';
+  if (getBedlightTransportMode() === 'firebase') {
+    const r = await blFetchWithTimeout(blGetFirebaseBase() + '/logs.json', { cache: 'no-store' }, 6000);
+    const d = await r.json();
+    txt = (d && d.csv) ? String(d.csv) : '';
+  } else {
+    const r = await blFetch('logs?download=1');
+    txt = await r.text();
+  }
   const blob = new Blob([txt], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1416,21 +1523,43 @@ function blOnOtaTargetChange() {
 }
 
 async function blLoadOtaTargets() {
+  const mode = getBedlightTransportMode();
+  const sel = blEl('blOtaTarget');
+  const hint = blEl('blOtaHint');
+  const st = blEl('blOtaStatus');
+  if (mode === 'direct') {
+    if (sel) {
+      sel.value = 'bedlight';
+      sel.disabled = true;
+      sel.options[0].textContent = `Smart Bedlight (${window.location.hostname} - Direct Web OTA)`;
+    }
+    if (hint) hint.textContent = 'Update.h Direct ESP32 (Không cần PC)';
+    return;
+  }
+  if (mode === 'firebase') {
+    if (sel) sel.disabled = true;
+    if (hint) hint.textContent = 'Chỉ dùng ở Wi-Fi nhà';
+    if (st) st.textContent = `Để nạp Firmware OTA, mở trực tiếp http://${getBedlightFallbackHost()} khi đang ở Wi-Fi nhà.`;
+    return;
+  }
+  if (sel) sel.disabled = false;
   try {
     const r = await blFetchWithTimeout(getBedlightApiBase() + '/api/ota/targets', {}, 4000);
     if (!r.ok) return;
     const d = await r.json();
-    const sel = blEl('blOtaTarget');
     if (sel && d.targets) {
       sel.options[0].textContent = `Smart Bedlight (${d.targets.bedlight || '192.168.100.205'})`;
       sel.options[1].textContent = `LED Matrix FFT 32x16 (${d.targets.fft || '192.168.100.145'})`;
     }
-    const hint = blEl('blOtaHint');
     if (hint) hint.textContent = d.espotaReady ? 'espota.py sẵn sàng (Port 3232)' : 'Thiếu espota.py trên PC';
   } catch (e) {}
 }
 
 async function blStartOtaUpload() {
+  const mode = getBedlightTransportMode();
+  if (mode === 'firebase') {
+    return alert(`Để nạp Firmware OTA an toàn, mở trực tiếp http://${getBedlightFallbackHost()} trên Wi-Fi nhà!`);
+  }
   const sel = blEl('blOtaTarget');
   const fileEl = blEl('blOtaFile');
   const customEl = blEl('blOtaCustomIp');
@@ -1444,7 +1573,7 @@ async function blStartOtaUpload() {
   if (!f.name.toLowerCase().endsWith('.bin')) {
     return alert('Chỉ hỗ trợ tệp firmware định dạng .bin!');
   }
-  const target = sel.value;
+  const target = (mode === 'direct') ? 'bedlight' : sel.value;
   const customIp = customEl ? customEl.value.trim() : '';
   if (target === 'custom' && !customIp) {
     return alert('Nhập địa chi IP của ESP32 cần nạp!');
@@ -1454,8 +1583,10 @@ async function blStartOtaUpload() {
 
   const fd = new FormData();
   fd.append('file', f, f.name);
-  fd.append('target', target);
-  if (target === 'custom') fd.append('ip', customIp);
+  if (mode === 'gateway') {
+    fd.append('target', target);
+    if (target === 'custom') fd.append('ip', customIp);
+  }
 
   if (btn) btn.disabled = true;
   if (st) {
@@ -1465,11 +1596,33 @@ async function blStartOtaUpload() {
   if (logEl) { logEl.classList.add('hidden'); logEl.textContent = ''; }
 
   try {
-    const res = await blFetchWithTimeout(getBedlightApiBase() + '/api/ota/upload', { method: 'POST', body: fd }, 125000);
-    const d = await res.json();
-    if (res.ok && d.ok) {
+    let d = {};
+    let ok = false;
+    if (mode === 'direct') {
+      d = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.upload.onprogress = e => {
+          if (e.lengthComputable && st) {
+            st.textContent = `Đang đẩy firmware trực tiếp lên ESP32: ${Math.round((e.loaded * 100) / e.total)}%`;
+          }
+        };
+        xhr.onload = () => {
+          try { resolve(JSON.parse(xhr.responseText || '{}')); } catch (e) { resolve({ ok: xhr.status === 200 }); }
+        };
+        xhr.onerror = () => reject(new Error('Mất kết nối trong lúc nạp OTA'));
+        xhr.open('POST', window.location.origin + '/api/ota/firmware');
+        xhr.send(fd);
+      });
+      ok = Boolean(d && d.ok);
+    } else {
+      const res = await blFetchWithTimeout(getBedlightApiBase() + '/api/ota/upload', { method: 'POST', body: fd }, 125000);
+      d = await res.json();
+      ok = res.ok && d.ok;
+    }
+
+    if (ok) {
       if (st) {
-        st.textContent = `✓ Nạp OTA thành công tới ${d.targetIp} (${Math.round((d.sizeBytes || f.size) / 1024)} KB)! ESP32 đang khởi động lại...`;
+        st.textContent = `✓ Nạp OTA thành công (${Math.round((d.sizeBytes || f.size) / 1024)} KB)! ESP32 đang khởi động lại...`;
         st.className = 'text-xs text-emerald-400 font-semibold';
       }
     } else {
@@ -1484,7 +1637,7 @@ async function blStartOtaUpload() {
     }
   } catch (e) {
     if (st) {
-      st.textContent = `✕ Lỗi gửi OTA qua Gateway: ${e.message || e}`;
+      st.textContent = `✕ Lỗi nạp OTA: ${e.message || e}`;
       st.className = 'text-xs text-rose-400 font-semibold';
     }
   } finally {
@@ -1548,9 +1701,6 @@ function onBedlightTunnelUpdated() {
 
 window.addEventListener('DOMContentLoaded', () => {
   setTimeout(async () => {
-    if (blIsHostedRemote()) {
-      await blRefreshTunnelFast();
-    }
     if (blCurrentApp === 'bedlight') {
       switchWorkspaceApp('bedlight');
     } else {
