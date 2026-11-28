@@ -1139,6 +1139,7 @@ async function askAiForDesc(manualClick = true) {
   const catSelect = document.getElementById('partCategory');
   const subSelect = document.getElementById('partSubCategory');
   const badge = document.getElementById('descAutoBadge');
+  const aiBtn = document.getElementById('btnAiDesc');
   const rawName = nameInput ? nameInput.value.trim() : '';
 
   if (!rawName) {
@@ -1167,16 +1168,37 @@ async function askAiForDesc(manualClick = true) {
     return;
   }
 
+  // Khi người dùng CHỦ ĐỘNG bấm nút "AI Overview" và đã cài key -> bỏ qua cache cũ để AI viết lại mô tả mới
+  // Khi tự động chạy (manualClick = false) -> ưu tiên lấy từ cache (0 token)
+  const forceRefresh = !!manualClick && hasKey;
   const activeLabel = hasGemini ? `Gemini (${getGeminiModel()})` : (getOpenAiModel() || 'Luna 6.0');
+  const prevBtnHtml = aiBtn ? aiBtn.innerHTML : '';
+
+  if (aiBtn && forceRefresh) {
+    aiBtn.disabled = true;
+    aiBtn.innerHTML = '<i data-lucide="loader-2" class="w-3 h-3 animate-spin text-emerald-400"></i> Đang viết...';
+  }
   if (badge) {
-    badge.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 text-emerald-400 animate-spin"></i> <span>✨ ${cached ? 'Đang đọc từ bộ nhớ cache...' : `${activeLabel} đang phân tích "${rawName}"...`}</span>`;
+    const loadingText = forceRefresh
+      ? `Đang gọi ${activeLabel} viết lại mô tả mới cho "${rawName}"...`
+      : (cached ? 'Đang đọc từ bộ nhớ cache...' : `${activeLabel} đang phân tích "${rawName}"...`);
+    badge.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 text-emerald-400 animate-spin"></i> <span>✨ ${loadingText}</span>`;
     badge.classList.remove('hidden');
     if (window.lucide) lucide.createIcons();
   }
 
-  const aiRes = await fetchAiComponentOverview(rawName);
+  let aiRes;
+  try {
+    aiRes = await fetchAiComponentOverview(rawName, { skipCache: forceRefresh });
+  } finally {
+    if (aiBtn && forceRefresh) {
+      aiBtn.disabled = false;
+      aiBtn.innerHTML = prevBtnHtml;
+      if (window.lucide) lucide.createIcons();
+    }
+  }
 
-  if (aiRes.ok && aiRes.desc) {
+  if (aiRes && aiRes.ok && aiRes.desc) {
     if (descInput) descInput.value = aiRes.desc;
     if (pkgInput && (!pkgInput.value || manualClick) && aiRes.pkg) {
       pkgInput.value = aiRes.pkg;
@@ -1187,14 +1209,16 @@ async function askAiForDesc(manualClick = true) {
     }
     if (typeof handleCategoryChange === 'function') handleCategoryChange();
 
-    if (subSelect && !subSelect.value && aiRes.subCategory) {
+    if (subSelect && (!subSelect.value || manualClick) && aiRes.subCategory) {
       subSelect.value = aiRes.subCategory;
     }
 
     if (badge) {
-      const cacheNote = aiRes.cached ? ' [Bộ nhớ cache - 0 token]' : '';
+      const statusTag = (forceRefresh && !aiRes.cached)
+        ? ' [Đã viết mới]'
+        : (aiRes.cached ? ' [Bộ nhớ cache - 0 token]' : '');
       const fallbackNote = aiRes.fallbackFrom ? ` [Dự phòng từ ${aiRes.fallbackFrom}]` : '';
-      badge.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i> <span>✨ AI (${aiRes.modelUsed || activeLabel}${cacheNote}${fallbackNote}): <b>${rawName}</b> • ${aiRes.desc}</span>`;
+      badge.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i> <span>✨ AI (${aiRes.modelUsed || activeLabel}${statusTag}${fallbackNote}): <b>${rawName}</b> • ${aiRes.desc}</span>`;
       badge.classList.remove('hidden');
       if (window.lucide) lucide.createIcons();
     }
@@ -1206,7 +1230,7 @@ async function askAiForDesc(manualClick = true) {
     }
   } else {
     if (badge) {
-      badge.innerHTML = `<i data-lucide="alert-circle" class="w-3.5 h-3.5 text-amber-400"></i> <span>${aiRes.message || 'AI không nhận diện được mã này'}</span>`;
+      badge.innerHTML = `<i data-lucide="alert-circle" class="w-3.5 h-3.5 text-amber-400"></i> <span>${aiRes?.message || 'AI không nhận diện được mã này'}</span>`;
       badge.classList.remove('hidden');
       if (window.lucide) lucide.createIcons();
     }

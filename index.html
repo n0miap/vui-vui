@@ -492,16 +492,16 @@
             </select>
           </div>
           <div>
-            <div class="flex items-center justify-between">
-              <label class="text-xs text-slate-400">Chức năng ngắn gọn</label>
-              <div class="flex items-center gap-2">
-                <button type="button" onclick="openKnowledgeModal(document.getElementById('partName')?.value || '')" class="text-[11px] text-cyan-400 hover:text-cyan-300 hover:underline flex items-center gap-1 transition font-medium" title="Tra cứu hoặc tự thêm mô tả linh kiện vào Database">
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs text-slate-400 shrink-0">Chức năng</label>
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" onclick="openKnowledgeModal(document.getElementById('partName')?.value || '')" class="whitespace-nowrap text-[11px] text-cyan-400 hover:text-cyan-300 hover:underline flex items-center gap-1 transition font-medium" title="Tra cứu hoặc tự thêm mô tả linh kiện vào Database">
                   <i data-lucide="book-open" class="w-3 h-3 text-cyan-400"></i> Database IC
                 </button>
-                <button type="button" onclick="askAiForDesc(true)" id="btnAiDesc" class="text-[11px] text-emerald-400 hover:text-emerald-300 hover:underline flex items-center gap-1 transition font-medium" title="Dùng AI Overview (Luna 6.0 / ChatGPT) tóm tắt chức năng IC">
+                <button type="button" onclick="askAiForDesc(true)" id="btnAiDesc" class="whitespace-nowrap text-[11px] text-emerald-400 hover:text-emerald-300 hover:underline flex items-center gap-1 transition font-medium" title="Gọi AI viết lại mô tả mới (bỏ qua cache cũ)">
                   <i data-lucide="sparkles" class="w-3 h-3 text-emerald-400"></i> AI Overview
                 </button>
-                <button type="button" onclick="autoSuggestDesc(true)" id="btnAutoDesc" class="text-[11px] text-amber-400 hover:text-amber-300 hover:underline flex items-center gap-1 transition" title="Tự động tra cứu chức năng IC này">
+                <button type="button" onclick="autoSuggestDesc(true)" id="btnAutoDesc" class="whitespace-nowrap text-[11px] text-amber-400 hover:text-amber-300 hover:underline flex items-center gap-1 transition" title="Tự động tra cứu chức năng IC này">
                   <i data-lucide="search" class="w-3 h-3"></i> Tự tìm
                 </button>
               </div>
@@ -2108,7 +2108,7 @@
   <script src="js/data.js?v=2.1.12"></script>
   <script src="js/auth.js?v=1.0.0"></script>
   <script src="js/cloud.js?v=3.3.0"></script>
-  <script src="js/ai.js?v=3.3.0"></script>
+  <script src="js/ai.js?v=3.3.1"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>
   <script src="js/pinout.js?v=3.2.1"></script>
