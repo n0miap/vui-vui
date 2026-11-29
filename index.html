@@ -121,6 +121,14 @@
           <i data-lucide="key-round" class="w-4 h-4 text-amber-400 shrink-0 mt-0.5"></i>
           <span>Dữ liệu kho &amp; API Key AI của bạn được mã hóa bằng mật khẩu trước khi lên Cloud. Người khác (kể cả cùng dùng chung link web) không thể xem hay mở được kho của bạn.</span>
         </div>
+
+        <details class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5 text-[11px] text-slate-400">
+          <summary class="cursor-pointer font-semibold text-amber-300/90 select-none">Quên mật khẩu? Cách cứu dữ liệu kho từ thẻ SD ESP32</summary>
+          <div class="mt-2 space-y-1.5 leading-relaxed">
+            <p>Khi Chủ kho dùng app trên Wi-Fi nhà (<code>http://192.168.100.205</code>), kho đã được tự động sao lưu dạng <code>.json</code> giải mã theo 7 khung giờ vào thẻ microSD (<code>/backups/plain/</code>, không chứa API Key).</p>
+            <div id="authSdRecoveryLanArea" class="pt-1"></div>
+          </div>
+        </details>
       </div>
     </div>
   </div>
@@ -839,6 +847,40 @@
                 <input type="file" accept=".json" onchange="importJSON(event)" class="hidden">
               </label>
             </div>
+          </div>
+
+          <!-- SAO LƯU TỰ ĐỘNG XOAY VÒNG 7 KHUNG GIỜ TRÊN THẺ SD ESP32 -->
+          <div id="sdBackupPanel" class="bg-slate-800/70 border border-emerald-500/30 rounded-xl p-3 flex flex-col gap-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <p class="font-semibold text-emerald-400 text-xs flex items-center gap-1.5">
+                <i data-lucide="sd-card" class="w-4 h-4"></i> Sao Lưu Xoay Vòng Thẻ SD ESP32 (7 Khung Giờ)
+              </p>
+              <span id="sdBackupModeBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-900 text-slate-400 border border-slate-700">Đang kiểm tra...</span>
+            </div>
+            <p class="text-[11px] text-slate-400 leading-relaxed">
+              Tự động ghi đè theo đúng khung giờ (Sáng / Trưa / Tối / Đêm + Ngày chẵn / Ngày lẻ / Tuần) để tránh đầy thẻ:
+              <b class="text-emerald-300">Bản Giải mã</b> cứu kho khi quên mật khẩu (khi mở trên LAN) và <b class="text-sky-300">Bản Cloud 24/7</b> do ESP32 tự kéo độc lập ngay cả khi tắt máy tính.
+            </p>
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input id="sdAutoBackupCheckbox" type="checkbox" checked onchange="setSdAutoBackupEnabled(this.checked)" class="w-3.5 h-3.5 rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-0">
+                <span>Tự động backup bản giải mã lên SD mỗi khi mở / lưu kho trên LAN</span>
+              </label>
+              <a id="sdBackupOpenLanLink" href="http://192.168.100.205" class="hidden text-[11px] text-amber-300 hover:underline font-medium">Mở bản LAN →</a>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" onclick="backupPlaintextToSdNow(true)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 transition">
+                <i data-lucide="save" class="w-3.5 h-3.5"></i> Backup Giải Mã → SD
+              </button>
+              <button type="button" onclick="triggerEspCloudBackupNow()" class="px-2.5 py-1.5 rounded-lg bg-sky-600/80 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center gap-1 transition">
+                <i data-lucide="cloud-download" class="w-3.5 h-3.5"></i> ESP32 Kéo Cloud → SD Ngay
+              </button>
+              <button type="button" onclick="loadSdBackupList()" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-medium flex items-center gap-1 transition">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Làm mới
+              </button>
+            </div>
+            <div id="sdBackupStatusMsg" class="text-[11px] text-slate-400">Đang đọc trạng thái thẻ SD...</div>
+            <div id="sdBackupSlotTable"></div>
           </div>
         </div>
 
@@ -2106,8 +2148,8 @@
     <!-- ================= CÁC THƯ VIỆN & MODULE CODE (GIỐNG #INCLUDE TRONG ARDUINO/ESP32) ================= -->
   <script src="js/ai_cache.js?v=2.1.12"></script>
   <script src="js/data.js?v=3.3.2"></script>
-  <script src="js/auth.js?v=1.0.0"></script>
-  <script src="js/cloud.js?v=3.3.0"></script>
+  <script src="js/auth.js?v=1.1.0"></script>
+  <script src="js/cloud.js?v=3.4.0"></script>
   <script src="js/ai.js?v=3.3.1"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>

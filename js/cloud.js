@@ -37,6 +37,9 @@
             body: JSON.stringify(encryptedEnv),
           });
           updateSyncBadge(res.ok ? 'synced' : 'error');
+          if (res.ok && typeof scheduleSdAutoBackup === 'function') {
+            scheduleSdAutoBackup('save');
+          }
         } catch (e) {
           updateSyncBadge('error');
         }
@@ -127,6 +130,7 @@
               renderParts();
             }
             updateSyncBadge('synced');
+            if (typeof scheduleSdAutoBackup === 'function') scheduleSdAutoBackup('pull');
             if (!silent) {
               closeSettingsModal();
               alert(`Đã tải và giải mã thành công ${parts.length} linh kiện & ${boxes.length} hộp của riêng bạn!`);
@@ -200,6 +204,9 @@
       });
       if (tab === 'ai') {
         if (typeof updateAiSettingsUI === 'function') updateAiSettingsUI();
+      } else if (tab === 'backup') {
+        if (typeof updateSdBackupSettingsUI === 'function') updateSdBackupSettingsUI();
+        if (typeof loadSdBackupList === 'function') loadSdBackupList();
       }
       if (typeof lucide !== 'undefined') lucide.createIcons();
     }
@@ -318,5 +325,366 @@
         }
       };
       reader.readAsText(file);
+    }
+
+    // ================= SAO LƯU TỰ ĐỘNG 7 KHUNG GIỜ TRÊN THẺ SD ESP32 =================
+    const SD_BACKUP_SLOTS = [
+      { key: 'slot_sang', label: 'Khung Sáng', range: '06:00 – 11:59', kind: 'window' },
+      { key: 'slot_trua', label: 'Khung Trưa / Chiều', range: '12:00 – 17:59', kind: 'window' },
+      { key: 'slot_toi', label: 'Khung Tối', range: '18:00 – 23:59', kind: 'window' },
+      { key: 'slot_dem', label: 'Khung Đêm', range: '00:00 – 05:59', kind: 'window' },
+      { key: 'daily_chan', label: 'Mốc Ngày chẵn', range: 'Ngày 2,4,6...', kind: 'checkpoint' },
+      { key: 'daily_le', label: 'Mốc Ngày lẻ', range: 'Ngày 1,3,5...', kind: 'checkpoint' },
+      { key: 'weekly', label: 'Mốc Hàng tuần', range: 'Chủ nhật / 7 ngày', kind: 'checkpoint' },
+    ];
+
+    let _sdBackupDebounceTimer = null;
+    let _sdBackupInFlight = false;
+
+    function getCurrentSdBackupSlot(d = new Date()) {
+      const h = d.getHours();
+      if (h >= 6 && h < 12) return 'slot_sang';
+      if (h >= 12 && h < 18) return 'slot_trua';
+      if (h >= 18 && h < 24) return 'slot_toi';
+      return 'slot_dem';
+    }
+
+    function _getSdLocalDateKey(d = new Date()) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function isSdAutoBackupEnabled() {
+      const raw = localStorage.getItem('ee_sd_auto_backup');
+      return raw === null ? true : raw === '1';
+    }
+
+    function setSdAutoBackupEnabled(on) {
+      localStorage.setItem('ee_sd_auto_backup', on ? '1' : '0');
+      updateSdBackupSettingsUI();
+    }
+
+    function _isLanDirectToEsp() {
+      return typeof getBedlightTransportMode === 'function' && getBedlightTransportMode() === 'direct';
+    }
+
+    function _getEspLanOrigin() {
+      if (_isLanDirectToEsp()) return window.location.origin;
+      const host = typeof getBedlightFallbackHost === 'function' ? getBedlightFallbackHost() : '192.168.100.205';
+      return `http://${host}`;
+    }
+
+    function _formatBackupTimeShort(isoStr) {
+      if (!isoStr) return '';
+      try {
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return String(isoStr).slice(0, 16);
+        const pad = n => String(n).padStart(2, '0');
+        return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      } catch (_) {
+        return String(isoStr).slice(0, 16);
+      }
+    }
+
+    function _formatBytesShort(bytes) {
+      const b = Number(bytes || 0);
+      if (b <= 0) return '0 B';
+      if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + ' MB';
+      if (b >= 1024) return Math.round(b / 1024) + ' KB';
+      return b + ' B';
+    }
+
+    function updateSdBackupSettingsUI() {
+      const panel = document.getElementById('sdBackupPanel');
+      if (!panel) return;
+      const owner = typeof isOwnerAccount === 'function' && isOwnerAccount();
+      panel.classList.toggle('hidden', !owner);
+      if (!owner) return;
+
+      const cb = document.getElementById('sdAutoBackupCheckbox');
+      if (cb) cb.checked = isSdAutoBackupEnabled();
+
+      const badge = document.getElementById('sdBackupModeBadge');
+      const lanLink = document.getElementById('sdBackupOpenLanLink');
+      const direct = _isLanDirectToEsp();
+      if (badge) {
+        badge.textContent = direct ? 'LAN trực tiếp SD (2 lớp)' : 'Qua Firebase (chỉ xem / kéo Cloud)';
+        badge.className = direct
+          ? 'text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold'
+          : 'text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold';
+      }
+      if (lanLink) {
+        lanLink.href = _getEspLanOrigin();
+        lanLink.classList.toggle('hidden', direct);
+      }
+    }
+
+    async function backupPlaintextToSdNow(manual = false) {
+      if (typeof isOwnerAccount !== 'function' || !isOwnerAccount()) return { ok: false, reason: 'NOT_OWNER' };
+      if (!Array.isArray(parts) || parts.length === 0) {
+        if (manual) alert('Kho hiện đang trống nên chưa tạo bản backup.');
+        return { ok: false, reason: 'EMPTY' };
+      }
+      if (!_isLanDirectToEsp()) {
+        if (manual) {
+          alert(`Để đẩy bản giải mã (chống quên mật khẩu) lên thẻ SD, hãy mở trực tiếp giao diện trên ESP32 qua Wi-Fi nhà:\n${_getEspLanOrigin()}\n\n(Bản Cloud mã hóa vẫn được ESP32 tự kéo 24/7 mỗi khung giờ).`);
+        }
+        return { ok: false, reason: 'NOT_LAN' };
+      }
+      if (_sdBackupInFlight) return { ok: false, reason: 'BUSY' };
+
+      _sdBackupInFlight = true;
+      const msgEl = document.getElementById('sdBackupStatusMsg');
+      if (msgEl && manual) msgEl.textContent = 'Đang ghi bản giải mã vào thẻ SD...';
+
+      try {
+        const now = new Date();
+        const slot = getCurrentSdBackupSlot(now);
+        const payload = {
+          version: 2,
+          backupType: 'sd_plain',
+          slot,
+          savedAt: now.toISOString(),
+          owner: window.eeAuthSession?.displayName || '',
+          partsCount: parts.length,
+          boxesCount: boxes.length,
+          boxes,
+          parts,
+          categories,
+          projects,
+        };
+        const jsonStr = JSON.stringify(payload, null, 2);
+        const blob = new Blob([jsonStr], { type: 'application/json' });
+        const fd = new FormData();
+        fd.append('file', blob, `${slot}.json`);
+
+        const url = `${window.location.origin}/api/backup/upload?slot=${encodeURIComponent(slot)}&parts=${parts.length}&boxes=${boxes.length}`;
+        const res = await fetch(url, { method: 'POST', body: fd });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const listData = await res.json();
+
+        const stamp = `${_getSdLocalDateKey(now)}_${slot}`;
+        try {
+          localStorage.setItem('ee_sd_last_plain_stamp', stamp);
+          localStorage.setItem('ee_sd_last_plain_ts', String(Date.now()));
+        } catch (_) {}
+
+        renderSdBackupList(listData);
+        if (msgEl) msgEl.textContent = `✓ Đã lưu bản giải mã vào /backups/plain/${slot}.json (${parts.length} LK)`;
+        return { ok: true, slot };
+      } catch (e) {
+        if (msgEl) msgEl.textContent = `⚠ Không ghi được lên SD: ${e.message || e}`;
+        if (manual) alert(`Không ghi được bản backup lên thẻ SD: ${e.message || e}`);
+        return { ok: false, error: e };
+      } finally {
+        _sdBackupInFlight = false;
+      }
+    }
+
+    async function maybeAutoBackupToSd(reason = 'auto') {
+      if (typeof isOwnerAccount !== 'function' || !isOwnerAccount()) return;
+      if (!isSdAutoBackupEnabled() || !_isLanDirectToEsp()) return;
+      if (!Array.isArray(parts) || parts.length === 0) return;
+
+      const now = new Date();
+      const stamp = `${_getSdLocalDateKey(now)}_${getCurrentSdBackupSlot(now)}`;
+      const lastStamp = localStorage.getItem('ee_sd_last_plain_stamp') || '';
+      const lastTs = Number(localStorage.getItem('ee_sd_last_plain_ts') || '0');
+      const ageMs = Date.now() - lastTs;
+
+      if (stamp !== lastStamp || (reason === 'save' && ageMs >= 5 * 60 * 1000)) {
+        await backupPlaintextToSdNow(false);
+      }
+    }
+
+    function scheduleSdAutoBackup(reason = 'save') {
+      if (!isSdAutoBackupEnabled() || !_isLanDirectToEsp()) return;
+      if (typeof isOwnerAccount !== 'function' || !isOwnerAccount()) return;
+      clearTimeout(_sdBackupDebounceTimer);
+      _sdBackupDebounceTimer = setTimeout(() => {
+        maybeAutoBackupToSd(reason);
+      }, 2500);
+    }
+
+    async function triggerEspCloudBackupNow() {
+      if (typeof isOwnerAccount !== 'function' || !isOwnerAccount()) return;
+      const msgEl = document.getElementById('sdBackupStatusMsg');
+      if (msgEl) msgEl.textContent = 'Đang lệnh ESP32 kéo bản Cloud Vault mới nhất vào thẻ SD...';
+      try {
+        if (_isLanDirectToEsp()) {
+          const r = await fetch(`${window.location.origin}/api/backup/run-cloud`, { method: 'POST' });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        } else {
+          const fbBase = typeof blGetFirebaseBase === 'function'
+            ? blGetFirebaseBase()
+            : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2/bedlight';
+          const cmd = { op: 'backup_cloud', id: 'bkp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), ts: Date.now() };
+          const r = await fetch(`${fbBase}/cmd.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cmd),
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        }
+        setTimeout(() => loadSdBackupList(), 4000);
+        setTimeout(() => loadSdBackupList(), 14000);
+        setTimeout(() => loadSdBackupList(), 28000);
+        setTimeout(() => loadSdBackupList(), 40000);
+      } catch (e) {
+        if (msgEl) msgEl.textContent = `⚠ Lỗi gửi lệnh backup Cloud: ${e.message || e}`;
+      }
+    }
+
+    async function loadSdBackupList() {
+      const table = document.getElementById('sdBackupSlotTable');
+      const msgEl = document.getElementById('sdBackupStatusMsg');
+      if (!table) return;
+      updateSdBackupSettingsUI();
+      try {
+        let data = null;
+        if (_isLanDirectToEsp()) {
+          const r = await fetch(`${window.location.origin}/api/backup/list`, { cache: 'no-store' });
+          if (r.ok) data = await r.json();
+        } else {
+          const fbBase = typeof blGetFirebaseBase === 'function'
+            ? blGetFirebaseBase()
+            : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2/bedlight';
+          const r = await fetch(`${fbBase}/backups.json`, { cache: 'no-store' });
+          if (r.ok) data = await r.json();
+        }
+        if (data && typeof data === 'object') {
+          renderSdBackupList(data);
+        } else {
+          table.innerHTML = '<div class="text-[11px] text-slate-500 py-2 text-center">ESP32 chưa đồng bộ danh sách backup lên Firebase (hoặc chưa chạy firmware mới).</div>';
+        }
+      } catch (e) {
+        if (msgEl) msgEl.textContent = 'Không tải được trạng thái thẻ SD.';
+      }
+    }
+
+    function renderSdBackupList(data) {
+      const table = document.getElementById('sdBackupSlotTable');
+      const msgEl = document.getElementById('sdBackupStatusMsg');
+      if (!table || !data) return;
+
+      const direct = _isLanDirectToEsp();
+      const lanBase = _getEspLanOrigin();
+      const curSlot = data.currentSlot || getCurrentSdBackupSlot();
+      const plainMap = data.plain || {};
+      const cloudMap = data.cloud || {};
+
+      if (msgEl) {
+        const sdInfo = data.sdMounted ? `SD: OK (${data.sdUsedMb || 0}/${data.sdTotalMb || 0} MB)` : 'SD: Chưa gắn';
+        const cStat = data.cloudInProgress ? 'Đang tải Cloud...' : (data.lastCloudStatus || 'Sẵn sàng');
+        msgEl.textContent = `${sdInfo} • Khung hiện tại: ${curSlot} • Cloud → SD: ${cStat}`;
+      }
+
+      const renderCell = (entry, type, slotKey) => {
+        if (!entry || !entry.exists) {
+          return '<span class="text-[10px] text-slate-600">Chưa có</span>';
+        }
+        const timeTxt = _formatBackupTimeShort(entry.savedAt) || 'Đã lưu';
+        const sizeTxt = _formatBytesShort(entry.size);
+        const partsTxt = entry.partsCount ? ` • ${entry.partsCount} LK` : '';
+        const dlUrl = `${lanBase}/api/backup/download?type=${type}&slot=${slotKey}`;
+        const actions = direct
+          ? `<div class="flex items-center gap-1.5 mt-1">
+               <a href="${dlUrl}" download class="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-slate-100">Tải</a>
+               ${type === 'plain' ? `<button type="button" onclick="restoreSdPlainBackup('${slotKey}')" class="px-1.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-[10px] text-white">Khôi phục</button>` : ''}
+             </div>`
+          : '';
+        return `<div class="leading-tight">
+                  <div class="text-[11px] font-medium ${type === 'plain' ? 'text-emerald-300' : 'text-sky-300'}">${timeTxt}</div>
+                  <div class="text-[10px] text-slate-400">${sizeTxt}${partsTxt}</div>
+                  ${actions}
+                </div>`;
+      };
+
+      let html = `<div class="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden bg-slate-950/60">`;
+      html += `<div class="grid grid-cols-12 gap-2 px-2.5 py-1.5 bg-slate-900/90 text-[10px] font-bold text-slate-400 uppercase">
+        <div class="col-span-4">Khung giờ</div>
+        <div class="col-span-4">Giải mã (Quên pass)</div>
+        <div class="col-span-4">Cloud 24/7 (ESP32)</div>
+      </div>`;
+
+      SD_BACKUP_SLOTS.forEach((s) => {
+        const isCur = s.key === curSlot;
+        html += `<div class="grid grid-cols-12 gap-2 px-2.5 py-2 items-center ${isCur ? 'bg-emerald-950/20' : ''}">
+          <div class="col-span-4">
+            <div class="text-[11px] font-semibold ${isCur ? 'text-amber-300' : 'text-slate-200'} flex items-center gap-1 flex-wrap">
+              <span>${s.label}</span>
+              ${isCur ? '<span class="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">Hiện tại</span>' : ''}
+            </div>
+            <div class="text-[10px] text-slate-500">${s.range}</div>
+          </div>
+          <div class="col-span-4">${renderCell(plainMap[s.key], 'plain', s.key)}</div>
+          <div class="col-span-4">${renderCell(cloudMap[s.key], 'cloud', s.key)}</div>
+        </div>`;
+      });
+
+      html += `</div>`;
+      table.innerHTML = html;
+    }
+
+    async function restoreSdPlainBackup(slot) {
+      if (!_isLanDirectToEsp()) return;
+      try {
+        const res = await fetch(`${window.location.origin}/api/backup/download?type=plain&slot=${encodeURIComponent(slot)}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const imported = await res.json();
+        if (!imported || !Array.isArray(imported.parts)) {
+          return alert('File backup trên thẻ SD không hợp lệ!');
+        }
+        const when = _formatBackupTimeShort(imported.savedAt) || slot;
+        if (!confirm(`Khôi phục kho từ bản SD [${slot}] lúc ${when}?\n• ${imported.parts.length} mã linh kiện\n• ${(imported.boxes || []).length} hộp`)) return;
+        parts = imported.parts;
+        if (Array.isArray(imported.boxes)) boxes = imported.boxes;
+        if (Array.isArray(imported.categories)) categories = imported.categories;
+        if (Array.isArray(imported.projects)) projects = imported.projects;
+        init();
+        await saveData();
+        closeSettingsModal();
+        alert(`✓ Đã khôi phục ${parts.length} linh kiện từ bản sao lưu SD (${slot})!`);
+      } catch (e) {
+        alert(`Lỗi khôi phục từ SD: ${e.message || e}`);
+      }
+    }
+
+    async function initAuthGateSdRecovery() {
+      const box = document.getElementById('authSdRecoveryLanArea');
+      if (!box) return;
+      if (!_isLanDirectToEsp()) {
+        box.innerHTML = `<span class="text-slate-400">Đang ở HTTPS. Để tải bản giải mã dự phòng qua Wi-Fi nhà, hãy mở <a href="${_getEspLanOrigin()}" class="text-amber-300 underline font-mono">${_getEspLanOrigin()}</a> (hoặc rút thẻ microSD lấy thư mục <code>/backups/plain/</code>).</span>`;
+        return;
+      }
+      try {
+        const r = await fetch(`${window.location.origin}/api/backup/list`, { cache: 'no-store' });
+        if (!r.ok) return;
+        const d = await r.json();
+        const plain = d.plain || {};
+        const entries = Object.entries(plain)
+          .filter(([, v]) => v && v.exists)
+          .sort((a, b) => (b[1].epoch || 0) - (a[1].epoch || 0));
+        if (entries.length === 0) {
+          box.innerHTML = `<span class="text-slate-400">Chưa có bản giải mã nào trong <code>/backups/plain/</code> trên thẻ SD.</span>`;
+          return;
+        }
+        const [bestSlot, bestInfo] = entries[0];
+        const dlUrl = `${window.location.origin}/api/backup/download?type=plain&slot=${bestSlot}`;
+        box.innerHTML = `
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-emerald-300">Mới nhất: <b>${bestSlot}</b> (${_formatBackupTimeShort(bestInfo.savedAt)} • ${bestInfo.partsCount || '?'} LK)</span>
+            <a href="${dlUrl}" download class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px]">Tải .JSON cứu hộ</a>
+          </div>`;
+      } catch (_) {}
+    }
+
+    if (typeof window !== 'undefined') {
+      setInterval(() => { maybeAutoBackupToSd('interval'); }, 15 * 60 * 1000);
+      window.addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => { initAuthGateSdRecovery(); }, 800);
+      });
     }
 
