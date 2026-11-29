@@ -300,16 +300,16 @@ function buildBedlightUI() {
               <span id="blCfgLiveDist" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">Radar: --</span>
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Ngưỡng Radar (cm)<input id="blCMaxDist" type="number" min="50" max="600" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Trễ tắt Radar (giây)<input id="blCOffDelay" type="number" min="5" max="300" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng đèn ngủ (5..205)<input id="blCNightBr" type="number" min="5" max="205" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tối (15..20h)<input id="blCEveH" type="number" min="15" max="20" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ đêm (20..23h)<input id="blCNigH" type="number" min="20" max="23" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tắt hẳn (0..4h)<input id="blCCurH" type="number" min="0" max="4" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ thức dậy (5..9h)<input id="blCWakH" type="number" min="5" max="9" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD ngày (30..255)<input id="blCLcdBrAct" type="number" min="30" max="255" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD đêm (5..150)<input id="blCLcdBrDim" type="number" min="5" max="150" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Tự mờ LCD sau (giây)<input id="blCLcdDimSec" type="number" min="10" max="600" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Ngưỡng Radar (cm)<input id="blCMaxDist" type="number" min="0" max="1000" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Trễ tắt Radar (giây)<input id="blCOffDelay" type="number" min="0" max="3600" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng đèn ngủ (0..255)<input id="blCNightBr" type="number" min="0" max="255" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tối (0..23h)<input id="blCEveH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ đêm (0..23h)<input id="blCNigH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tắt hẳn (0..23h)<input id="blCCurH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ thức dậy (0..23h)<input id="blCWakH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD ngày (0..255)<input id="blCLcdBrAct" type="number" min="0" max="255" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD đêm (0..255)<input id="blCLcdBrDim" type="number" min="0" max="255" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Tự mờ LCD sau (0=Tắt, s)<input id="blCLcdDimSec" type="number" min="0" max="3600" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
             </div>
             <div class="flex gap-2 mt-3 text-xs">
               <button onclick="blSaveSettings(false)" class="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu vào Flash</button>
@@ -856,7 +856,7 @@ function blApplyStatus(d) {
   rb.className = `text-[11px] px-2.5 py-0.5 rounded-full border font-medium ${d.radar ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-slate-800 border-slate-700 text-slate-400'}`;
 
   blEl('blCfgLiveDist').textContent = `Radar: ${d.radar ? d.dist + 'cm' : 'Trống'}`;
-  const maxD = Math.max(50, d.settings?.maxDist || 250);
+  const maxD = Math.max(0, Number(d.settings?.maxDist ?? 250));
   blEl('blRadarFill').style.width = Math.min(100, (d.dist * 100) / 600) + '%';
   blEl('blRadarMark').style.left = Math.min(100, (maxD * 100) / 600) + '%';
   blEl('blRadarDistTxt').textContent = `Khoảng cách: ${d.dist} cm / Ngưỡng cài: ${maxD} cm`;
