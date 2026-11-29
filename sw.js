@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ee-bedlight-pwa-v7';
+const CACHE_NAME = 'ee-bedlight-pwa-v8';
 const APP_SHELL = [
   './',
   './index.html',
@@ -52,6 +52,6 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req))
+      .catch(() => caches.match(req, { ignoreSearch: true }))
   );
 });

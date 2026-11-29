@@ -1531,6 +1531,16 @@ async function getFirebaseAiCache(env) {
   return {};
 }
 
+function cleanWorkerAiKey(rawName = '') {
+  return String(rawName || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\(.*?\)/g, '')
+    .replace(/\[.*?\]/g, '')
+    .replace(/(?:DIP|SOP|SOIC|TSSOP|QFP|QFN|PDIP|CDIP)[\s\-_0-9]*/gi, '')
+    .replace(/[\s\-_]/g, '');
+}
+
 async function getFirebaseAiCacheEntry(key, env) {
   const base = getFirebaseAiCacheBase(env);
   try {
@@ -1746,9 +1756,13 @@ export default {
       const openaiApiKey = (data.openaiApiKey || data.apiKey || '').trim();
       if (!name) return jsonRes({ ok: false, message: 'Chưa có tên linh kiện' }, 400);
 
-      const cleanKey = name.toUpperCase();
+      const rawUpperKey = name.toUpperCase();
+      const cleanKey = cleanWorkerAiKey(name) || rawUpperKey;
       if (!skipCache) {
-        const c = await getFirebaseAiCacheEntry(cleanKey, env);
+        let c = await getFirebaseAiCacheEntry(cleanKey, env);
+        if (!c && rawUpperKey !== cleanKey) {
+          c = await getFirebaseAiCacheEntry(rawUpperKey, env);
+        }
         if (c) {
           return jsonRes({
             ok: true,

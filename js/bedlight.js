@@ -638,12 +638,12 @@ function startBedlightRealtime() {
       try {
         const pkg = JSON.parse(ev.data);
         if (pkg && pkg.data && typeof pkg.data === 'object') {
+          const age = pkg.data.epoch ? Math.abs(Math.floor(Date.now() / 1000) - Number(pkg.data.epoch)) : 0;
           if (pkg.path === '/' || !pkg.path) {
-            blApplyStatus(pkg.data);
+            blApplyStatus(pkg.data, age < 45);
           } else {
             blRefreshStatus(false);
           }
-          const age = pkg.data.epoch ? Math.abs(Math.floor(Date.now() / 1000) - Number(pkg.data.epoch)) : 0;
           blSetConnBadge(age < 45 ? 'Firebase 24/7' : 'ESP32 Ngoại tuyến', age < 45 ? 'ok' : 'warn');
           const banner = blEl('blOfflineBanner');
           if (banner) banner.classList.add('hidden');
@@ -823,14 +823,14 @@ function blUpdateHeaderChip(d, online) {
   }
 }
 
-function blApplyStatus(d) {
+function blApplyStatus(d, isOnline = true) {
   if (!d || typeof d.lamp === 'undefined') return;
   if (d.ip) {
     localStorage.setItem('ee_bedlight_last_ip', d.ip);
     const lanLink = blEl('blLanFallbackLink');
     if (lanLink) lanLink.href = 'http://' + d.ip;
   }
-  blUpdateHeaderChip(d, true);
+  blUpdateHeaderChip(d, isOnline);
 
   if (!blDomBuilt) return;
   blEl('blTopMeta').textContent = `${d.time || '--:--:--'} | RSSI: ${d.rssi}dBm | SD: ${d.sd ? 'OK' : '--'} | ${d.ip}`;
@@ -953,6 +953,7 @@ async function blRefreshStatus(showOfflineBanner = false) {
   const mode = getBedlightTransportMode();
   try {
     let data = null;
+    let isOnline = true;
     if (mode === 'firebase') {
       const res = await blFetchWithTimeout(blGetFirebaseBase() + '/status.json', { cache: 'no-store' }, 6000);
       if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
@@ -961,14 +962,15 @@ async function blRefreshStatus(showOfflineBanner = false) {
         throw new Error('ESP32 chưa đẩy trạng thái lên Firebase');
       }
       const age = data.epoch ? Math.abs(Math.floor(Date.now() / 1000) - Number(data.epoch)) : 0;
-      blSetConnBadge(age < 45 ? 'Firebase 24/7' : 'ESP32 Ngoại tuyến', age < 45 ? 'ok' : 'warn');
+      isOnline = age < 45;
+      blSetConnBadge(isOnline ? 'Firebase 24/7' : 'ESP32 Ngoại tuyến', isOnline ? 'ok' : 'warn');
     } else {
       const res = await blFetch('status', { cache: 'no-store' });
       data = await res.json();
       if (!res.ok || data.ok === false) throw new Error(data.error || 'Lỗi ESP32');
       if (mode === 'direct') blSetConnBadge('Direct LAN', 'ok');
     }
-    blApplyStatus(data);
+    blApplyStatus(data, isOnline);
     const banner = blEl('blOfflineBanner');
     if (banner) banner.classList.add('hidden');
     return true;
@@ -1093,10 +1095,10 @@ async function blLoadIrList() {
       st.textContent = `>>> ĐANG CHỜ BẤM REMOTE CHO PHÍM #${d.learnIdx + 1} <<<`;
       st.className = 'text-xs text-amber-400 font-semibold mb-2';
     } else if (d.unsaved) {
-      st.textContent = '* CÓ THAY ĐỔI CHƯA LƯU FLASH! Nhớ bấm [Lưu 27 phím vào Flash].';
+      st.textContent = '* CÓ THAY ĐỔI CHƯA LƯU FLASH! Nhớ bấm [Lưu 29 phím vào Flash].';
       st.className = 'text-xs text-amber-400 mb-2';
     } else {
-      st.textContent = 'Sẵn sàng. Bấm [Học] hoặc sửa mã HEX rồi bấm [Lưu 27 phím vào Flash].';
+      st.textContent = 'Sẵn sàng. Bấm [Học] hoặc sửa mã HEX rồi bấm [Lưu 29 phím vào Flash].';
       st.className = 'text-xs text-slate-400 mb-2';
     }
     blEl('blIrList').innerHTML = (d.keys || []).map(k =>
@@ -1149,7 +1151,7 @@ async function blImportIr() {
     headers: { 'Content-Type': 'application/json' },
     body: await f.text()
   });
-  blEl('blIrStatusMsg').textContent = r.ok ? 'Đã khôi phục và lưu 27 phím IR vào Flash!' : 'Tệp JSON không hợp lệ!';
+  blEl('blIrStatusMsg').textContent = r.ok ? 'Đã khôi phục và lưu 29 phím IR vào Flash!' : 'Tệp JSON không hợp lệ!';
   blLoadIrList();
 }
 
@@ -1272,8 +1274,8 @@ function blRenderHealth(d) {
   const fft = d.fft || {};
   const bCrash = isCrash(bed.resetCode);
   const fCrash = isCrash(fft.resetCode);
-  const pwrPct = Math.max(0, Math.min(100, Number(fft.powerScalePct || 0)));
-  const pwrColor = pwrPct >= 90 ? 'bg-emerald-500' : (pwrPct >= 65 ? 'bg-amber-400' : 'bg-rose-500');
+  const pwrPct = fft.online ? Math.max(0, Math.min(100, Number(fft.powerScalePct || 0))) : 0;
+  const pwrColor = !fft.online ? 'bg-slate-600' : (pwrPct >= 90 ? 'bg-emerald-500' : (pwrPct >= 65 ? 'bg-amber-400' : 'bg-rose-500'));
 
   cards.innerHTML = `
     <div class="bg-slate-950/75 border ${bCrash ? 'border-rose-500/60' : 'border-slate-800'} rounded-xl p-3 flex flex-col gap-2">
@@ -1311,7 +1313,7 @@ function blRenderHealth(d) {
       <div class="bg-slate-900 border border-slate-800 rounded p-2">
         <div class="flex items-center justify-between text-[11px] mb-1">
           <span class="text-slate-300">Auto Power Limiter (Ngưỡng ${fft.maxLedMa || 1800} mA)</span>
-          <b class="font-mono ${pwrPct < 85 ? 'text-amber-300' : 'text-emerald-300'}">${fft.estCurrentMa || 0} mA (${pwrPct}%)</b>
+          <b class="font-mono ${!fft.online ? 'text-slate-400' : (pwrPct < 85 ? 'text-amber-300' : 'text-emerald-300')}">${fft.online ? `${fft.estCurrentMa || 0} mA (${pwrPct}%)` : '--'}</b>
         </div>
         <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
           <div class="h-full ${pwrColor} transition-all" style="width:${pwrPct}%"></div>
@@ -1799,7 +1801,7 @@ async function blStartOtaUpload() {
   if (!f.name.toLowerCase().endsWith('.bin')) {
     return alert('Chỉ hỗ trợ tệp firmware định dạng .bin!');
   }
-  const target = (mode === 'direct') ? 'bedlight' : sel.value;
+  const target = sel.value;
   const customIp = customEl ? customEl.value.trim() : '';
   if (target === 'custom' && !customIp) {
     return alert('Nhập địa chi IP của ESP32 cần nạp!');

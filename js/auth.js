@@ -537,7 +537,6 @@ function applyAuthRoleUI() {
   const pill = document.getElementById('authUserPill');
   const bedSwitchBtn = document.getElementById('appSwitchBtn_bedlight');
   const bedCard = document.getElementById('settingsBedlightCard');
-  const tunCard = document.getElementById('settingsTunnelCard');
   const sdPanel = document.getElementById('sdBackupPanel');
   const owner = isOwnerAccount();
 
@@ -556,7 +555,6 @@ function applyAuthRoleUI() {
     bedSwitchBtn.classList.toggle('hidden', !owner);
   }
   if (bedCard) bedCard.classList.toggle('hidden', !owner);
-  if (tunCard) tunCard.classList.toggle('hidden', !owner);
   if (sdPanel) sdPanel.classList.toggle('hidden', !owner);
 
   if (!owner && typeof blCurrentApp !== 'undefined' && blCurrentApp === 'bedlight' && typeof switchWorkspaceApp === 'function') {
