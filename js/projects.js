@@ -219,6 +219,7 @@
       if (!confirm(`Xác nhận đã tháo mạch "${projName}"?\nToàn bộ ${count} con IC / linh kiện đang cắm sẽ được rút về hộp (Đang cắm = 0).`)) return;
 
       affected.forEach(p => {
+        p.qty = Number(p.qty || 0) + Number(p.inUse || 0);
         p.inUse = 0;
       });
       saveData();
@@ -517,6 +518,21 @@
       }
     }
 
+    function detectSmartCategory(rawName, pkg = '') {
+      const knowledge = typeof lookupComponentKnowledge === 'function' ? lookupComponentKnowledge(rawName) : null;
+      if (knowledge && knowledge.cat) return knowledge.cat;
+      const u = String(rawName || '').trim().toUpperCase();
+      const p = String(pkg || '').trim().toUpperCase();
+      if (/^(SN|MC|HD|DM|TC|HEF|HCF|CD|MM|TI|GD|UT)?(74|54|40|45)\d{2,4}/i.test(u)) return 'Logic IC';
+      if (/^(ESP32|ESP8266|STM32|ATMEGA|ATTINY|PIC|RP2040|NRF|CH32|ARDUINO)/i.test(u)) return 'Vi điều khiển / MCU';
+      if (/^(LM|NE|TL|OPA|AD|MAX|INA|MCP|AMS|XL|MP|TP|MT|UC|SG|IR2|L29|L78|L79|78|79|AMS1117)\d*/i.test(u)) return 'Analog / Nguồn / Op-Amp';
+      if (/^(IRF|IRLZ|AO|SI|STP|FQP|2N|BC|S8050|S8550|SS8050|TIP|BD|MJE|2SC|2SA)/i.test(u)) return 'Transistor / MOSFET';
+      if (/^(1N|SS|MB|DB|GBJ|KBP|BAT|BZX|SMBJ|TVS)/i.test(u)) return 'Diode / Chỉnh lưu';
+      if (/^(DHT|BME|BMP|MPU|VL53|HC-SR|HLK|BH1750|DS18B20|ACS712|PZEM|RCWL|SW-420)/i.test(u)) return 'Cảm biến';
+      if (p.includes('MODULE') || p.includes('BOARD')) return 'Module / Cảm biến';
+      return (Array.isArray(categories) && categories.length > 0) ? categories[0] : 'Thụ động / Khác';
+    }
+
     async function addCustomPartToBom() {
       const nameInput = document.getElementById('bomCustomPartName');
       const pkgInput = document.getElementById('bomCustomPartPkg');
@@ -583,7 +599,9 @@
 
       // Tự động tìm pinout/mô tả nếu có server
       try {
-        enrichSinglePartData(existing || parts[0]);
+        if (typeof enrichSinglePartData === 'function') {
+          enrichSinglePartData(existing || parts[0]);
+        }
       } catch(e) {}
     }
 

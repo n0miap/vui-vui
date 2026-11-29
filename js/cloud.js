@@ -3,6 +3,9 @@
 // =========================================================================
 
     // ================= LƯU TRỮ & ĐỒNG BỘ CLOUD (MÃ HÓA RIÊNG TƯ TỪNG NGƯỜI) =================
+    let _eeCloudSaveInFlight = false;
+    let _eeCloudSavePending = false;
+
     async function saveData() {
       localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
       localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
@@ -10,38 +13,48 @@
       localStorage.setItem('ee_inventory_projects', JSON.stringify(projects));
 
       if (typeof isAuthenticated === 'function' && isAuthenticated()) {
+        if (_eeCloudSaveInFlight) {
+          _eeCloudSavePending = true;
+          return;
+        }
+        _eeCloudSaveInFlight = true;
         try {
-          updateSyncBadge('syncing');
-          const sess = window.eeAuthSession;
-          const plainVault = {
-            version: 3,
-            updatedAt: new Date().toISOString(),
-            boxes,
-            parts,
-            categories,
-            projects,
-            secrets: typeof collectUserSecretsForVault === 'function' ? collectUserSecretsForVault() : {},
-          };
-          const encryptedEnv = await encryptVaultJson(
-            plainVault,
-            _hexToBytes(sess.encKeyHex),
-            _hexToBytes(sess.macKeyHex),
-            sess.saltB64
-          );
-          try { localStorage.setItem(`ee_vault_cache_${sess.userId}`, JSON.stringify(encryptedEnv)); } catch (_) {}
+          do {
+            _eeCloudSavePending = false;
+            updateSyncBadge('syncing');
+            const sess = window.eeAuthSession;
+            const plainVault = {
+              version: 3,
+              updatedAt: new Date().toISOString(),
+              boxes,
+              parts,
+              categories,
+              projects,
+              secrets: typeof collectUserSecretsForVault === 'function' ? collectUserSecretsForVault() : {},
+            };
+            const encryptedEnv = await encryptVaultJson(
+              plainVault,
+              _hexToBytes(sess.encKeyHex),
+              _hexToBytes(sess.macKeyHex),
+              sess.saltB64
+            );
+            try { localStorage.setItem(`ee_vault_cache_${sess.userId}`, JSON.stringify(encryptedEnv)); } catch (_) {}
 
-          const vaultUrl = getCurrentVaultUrl();
-          const res = await fetch(vaultUrl, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(encryptedEnv),
-          });
-          updateSyncBadge(res.ok ? 'synced' : 'error');
-          if (res.ok && typeof scheduleSdAutoBackup === 'function') {
-            scheduleSdAutoBackup('save');
-          }
+            const vaultUrl = getCurrentVaultUrl();
+            const res = await fetch(vaultUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(encryptedEnv),
+            });
+            updateSyncBadge(res.ok ? 'synced' : 'error');
+            if (res.ok && typeof scheduleSdAutoBackup === 'function') {
+              scheduleSdAutoBackup('save');
+            }
+          } while (_eeCloudSavePending);
         } catch (e) {
           updateSyncBadge('error');
+        } finally {
+          _eeCloudSaveInFlight = false;
         }
         return;
       }
@@ -161,8 +174,9 @@
           if (Array.isArray(bkp.boxes)) boxes = bkp.boxes;
           if (Array.isArray(bkp.categories)) categories = bkp.categories;
           if (Array.isArray(bkp.projects)) projects = bkp.projects;
-          saveData();
+          window._eeAuthJustSynced = true;
           init();
+          saveData();
           closeSettingsModal();
           alert(`Đã khôi phục thành công ${parts.length} linh kiện!`);
         }
@@ -297,15 +311,40 @@
       a.href = url;
       a.download = `ee-lab-v2-backup-${new Date().toISOString().slice(0,10)}.json`;
       a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function tryDecryptSdCloudBackupObj(imported) {
+      if (!imported || imported.backupType !== 'sd_cloud_encrypted' || !imported.vault || !imported.vault.ct) {
+        return null;
+      }
+      const env = imported.vault;
+      if (typeof isAuthenticated === 'function' && isAuthenticated()) {
+        try {
+          const sess = window.eeAuthSession;
+          return await decryptVaultJson(env, _hexToBytes(sess.encKeyHex), _hexToBytes(sess.macKeyHex));
+        } catch (_) {}
+      }
+      const saltB64 = env.salt || imported.account?.salt;
+      if (!saltB64 || typeof deriveVaultKeys !== 'function') {
+        throw new Error('Không có salt để giải mã bản sao lưu Cloud!');
+      }
+      const pass = prompt(`Nhập mật khẩu kho (${imported.ownerDisplayName || imported.ownerId || 'Chủ kho'}) để giải mã bản sao lưu SD Cloud:`);
+      if (!pass) throw new Error('Đã hủy giải mã.');
+      const keys = await deriveVaultKeys(pass, _base64ToBytes(saltB64));
+      return await decryptVaultJson(env, keys.encKey, keys.macKey);
     }
 
     function importJSON(e) {
       const file = e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = (event) => {
+      reader.onload = async (event) => {
         try {
-          const imported = JSON.parse(event.target.result);
+          let imported = JSON.parse(event.target.result);
+          if (imported && imported.backupType === 'sd_cloud_encrypted') {
+            imported = await tryDecryptSdCloudBackupObj(imported);
+          }
           if (imported && Array.isArray(imported.parts)) {
             parts = imported.parts;
             if (Array.isArray(imported.boxes)) boxes = imported.boxes;
@@ -316,12 +355,13 @@
           } else {
             return alert('Cấu trúc file JSON không đúng!');
           }
+          window._eeAuthJustSynced = true;
           init();
-          saveData();
+          await saveData();
           closeSettingsModal();
           alert(`Đã khôi phục thành công ${boxes.length} sơ đồ hộp, ${categories.length} phân loại, ${projects.length} dự án và ${parts.length} mã linh kiện!`);
         } catch (err) {
-          alert('File JSON không hợp lệ!');
+          alert('Lỗi đọc / giải mã file JSON: ' + (err?.message || 'File không hợp lệ!'));
         }
       };
       reader.readAsText(file);
@@ -521,8 +561,8 @@
             ? blGetFirebaseBase()
             : 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2/bedlight';
           const cmd = { op: 'backup_cloud', id: 'bkp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), ts: Date.now() };
-          const r = await fetch(`${fbBase}/cmd.json`, {
-            method: 'PUT',
+          const r = await fetch(`${fbBase}/cmds.json`, {
+            method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(cmd),
           });
@@ -592,7 +632,9 @@
         const actions = direct
           ? `<div class="flex items-center gap-1.5 mt-1">
                <a href="${dlUrl}" download class="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-slate-100">Tải</a>
-               ${type === 'plain' ? `<button type="button" onclick="restoreSdPlainBackup('${slotKey}')" class="px-1.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-[10px] text-white">Khôi phục</button>` : ''}
+               ${type === 'plain'
+                 ? `<button type="button" onclick="restoreSdPlainBackup('${slotKey}')" class="px-1.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-[10px] text-white">Khôi phục</button>`
+                 : `<button type="button" onclick="restoreSdCloudBackup('${slotKey}')" class="px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-[10px] text-white">Giải mã &amp; Khôi phục</button>`}
              </div>`
           : '';
         return `<div class="leading-tight">
@@ -643,12 +685,39 @@
         if (Array.isArray(imported.boxes)) boxes = imported.boxes;
         if (Array.isArray(imported.categories)) categories = imported.categories;
         if (Array.isArray(imported.projects)) projects = imported.projects;
+        window._eeAuthJustSynced = true;
         init();
         await saveData();
         closeSettingsModal();
         alert(`✓ Đã khôi phục ${parts.length} linh kiện từ bản sao lưu SD (${slot})!`);
       } catch (e) {
         alert(`Lỗi khôi phục từ SD: ${e.message || e}`);
+      }
+    }
+
+    async function restoreSdCloudBackup(slot) {
+      if (!_isLanDirectToEsp()) return;
+      try {
+        const res = await fetch(`${window.location.origin}/api/backup/download?type=cloud&slot=${encodeURIComponent(slot)}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const rawObj = await res.json();
+        const dec = await tryDecryptSdCloudBackupObj(rawObj);
+        if (!dec || !Array.isArray(dec.parts)) {
+          return alert('Bản backup Cloud trên thẻ SD không hợp lệ!');
+        }
+        const when = _formatBackupTimeShort(rawObj.savedAt) || slot;
+        if (!confirm(`Giải mã & khôi phục kho từ bản SD Cloud [${slot}] lúc ${when}?\n• ${dec.parts.length} mã linh kiện\n• ${(dec.boxes || []).length} hộp`)) return;
+        parts = dec.parts;
+        if (Array.isArray(dec.boxes)) boxes = dec.boxes;
+        if (Array.isArray(dec.categories)) categories = dec.categories;
+        if (Array.isArray(dec.projects)) projects = dec.projects;
+        window._eeAuthJustSynced = true;
+        init();
+        await saveData();
+        closeSettingsModal();
+        alert(`✓ Đã giải mã & khôi phục ${parts.length} linh kiện từ bản SD Cloud (${slot})!`);
+      } catch (e) {
+        alert(`Lỗi giải mã bản SD Cloud: ${e.message || e}`);
       }
     }
 

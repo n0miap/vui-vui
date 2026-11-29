@@ -12,7 +12,8 @@ const BL_ACTIONS = [
   [19, '19. Chủ đề 1: Lửa'], [20, '20. Chủ đề 2: Mưa'], [21, '21. Chủ đề 3: Sóng'],
   [22, '22. Chủ đề 4: Nyan'], [23, '23. Chủ đề 5: Bánh kem'], [24, '24. Bật Quạt ON'],
   [25, '25. FFT Ngủ/Max'], [26, '26. Bật/Tắt Tự động Đèn'],
-  [27, '27. Màn hình < Trái'], [28, '28. Màn hình Phải >']
+  [27, '27. Màn hình < Trái'], [28, '28. Màn hình Phải >'],
+  [29, '29. Chủ đề 6: Giờ + Thời tiết'], [30, '30. Chủ đề 7: Sao băng']
 ];
 
 let blCurrentApp = sessionStorage.getItem('ee_active_workspace_app') || 'inventory';
@@ -23,8 +24,10 @@ let blLastIrVer = '';
 let blCachedLogs = [];
 let blSse = null;
 let blPollTimer = null;
+let blWsReconnectTimer = null;
 let blHeaderTimer = null;
 let blSlideAt = 0;
+let blSlideTailTimer = null;
 let blWxLoaded = false;
 
 function blIsHostedRemote() {
@@ -42,6 +45,7 @@ function getBedlightTransportMode() {
   if (
     window.location.protocol === 'http:' &&
     window.location.hostname &&
+    (!window.location.port || window.location.port === '80') &&
     !window.location.hostname.match(/^(localhost|127\.0\.0\.1)$/i)
   ) {
     return 'direct';
@@ -382,12 +386,12 @@ function buildBedlightUI() {
       <div id="blPane_2" class="hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
           <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
-            <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Cài đặt 27 Phím Remote IR</span>
+            <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Cài đặt 29 Phím Remote IR</span>
             <span id="blIrLastBadge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Mã vừa bấm: --</span>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs mb-2">
-            <button onclick="blIrOp('save')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu 27 phím vào Flash</button>
-            <button onclick="if(confirm('Khôi phục 27 phím về mặc định (chưa lưu Flash)?'))blIrOp('reset')" class="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định</button>
+            <button onclick="blIrOp('save')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu 29 phím vào Flash</button>
+            <button onclick="if(confirm('Khôi phục 29 phím về mặc định (chưa lưu Flash)?'))blIrOp('reset')" class="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định</button>
             <button onclick="blExportIr()" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white font-medium">Xuất .json</button>
             <input id="blIrFile" type="file" accept=".json,application/json" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs max-w-[210px]">
             <button onclick="blImportIr()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white">Khôi phục .json</button>
@@ -541,7 +545,13 @@ function startBedlightRealtime() {
   if (mode === 'direct') {
     try {
       blWs = new WebSocket(`ws://${window.location.hostname}:81/`);
-      blWs.onopen = () => blSetConnBadge('Direct LAN WS', 'ok');
+      blWs.onopen = () => {
+        blSetConnBadge('Direct LAN WS', 'ok');
+        if (blPollTimer) {
+          clearInterval(blPollTimer);
+          blPollTimer = null;
+        }
+      };
       blWs.onmessage = (ev) => {
         try {
           if (!ev.data) return;
@@ -552,11 +562,20 @@ function startBedlightRealtime() {
       };
       blWs.onerror = () => blSetConnBadge('LAN Polling (2s)', 'warn');
       blWs.onclose = () => {
+        blWs = null;
         blSetConnBadge('LAN Polling (2s)', 'warn');
         if (!blPollTimer) {
           blPollTimer = setInterval(() => {
             if (blCurrentApp === 'bedlight') blRefreshStatus(false);
           }, 2000);
+        }
+        if (!blWsReconnectTimer && blCurrentApp === 'bedlight') {
+          blWsReconnectTimer = setTimeout(() => {
+            blWsReconnectTimer = null;
+            if (blCurrentApp === 'bedlight' && getBedlightTransportMode() === 'direct') {
+              startBedlightRealtime();
+            }
+          }, 5000);
         }
       };
       return;
@@ -616,9 +635,17 @@ function startBedlightRealtime() {
   }, 12000);
 }
 
-function stopBedlightRealtime() {
+function stopBedlightRealtime(stopHeader = false) {
+  if (blWsReconnectTimer) {
+    clearTimeout(blWsReconnectTimer);
+    blWsReconnectTimer = null;
+  }
+  if (blSlideTailTimer) {
+    clearTimeout(blSlideTailTimer);
+    blSlideTailTimer = null;
+  }
   if (blWs) {
-    try { blWs.close(); } catch (e) {}
+    try { blWs.onclose = null; blWs.close(); } catch (e) {}
     blWs = null;
   }
   if (blSse) {
@@ -628,6 +655,13 @@ function stopBedlightRealtime() {
   if (blPollTimer) {
     clearInterval(blPollTimer);
     blPollTimer = null;
+  }
+  if (stopHeader) {
+    if (blHeaderTimer) {
+      clearInterval(blHeaderTimer);
+      blHeaderTimer = null;
+    }
+    blCfgInit = false;
   }
 }
 
@@ -659,8 +693,8 @@ async function blSendFirebaseCmd(payload) {
   const body = Object.assign({
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   }, payload);
-  const res = await blFetchWithTimeout(fbBase + '/cmd.json', {
-    method: 'PUT',
+  const res = await blFetchWithTimeout(fbBase + '/cmds.json', {
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   }, 6000);
@@ -677,17 +711,31 @@ async function blFetch(path, options = {}) {
   return res;
 }
 
+function blCoerceIntFields(obj, keys) {
+  const out = Object.assign({}, obj);
+  keys.forEach((k) => {
+    if (out[k] !== undefined && out[k] !== null && out[k] !== '') {
+      const n = Number(out[k]);
+      if (Number.isFinite(n)) out[k] = Math.round(n);
+    }
+  });
+  return out;
+}
+
 async function blPostForm(path, obj) {
   if (getBedlightTransportMode() === 'firebase') {
-    if (path === 'control') return blSendFirebaseCmd(Object.assign({ op: 'control' }, obj));
+    if (path === 'control') {
+      return blSendFirebaseCmd(Object.assign({ op: 'control' }, blCoerceIntFields(obj, ['lamp', 'fan', 'action', 'fft_br', 'fft_spd', 'fft_theme'])));
+    }
     if (path === 'scene') return blSendFirebaseCmd({ op: 'scene', scene: obj.scene });
     if (path === 'sleeptimer') return blSendFirebaseCmd({ op: 'sleeptimer', min: Number(obj.min || 0) });
-    if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, obj));
-    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, obj));
-    if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, obj));
-    if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: obj.lat, lon: obj.lon });
+    if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, blCoerceIntFields(obj, ['val'])));
+    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'eveHour', 'nigHour', 'curHour', 'wakHour', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec'])));
+    if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, blCoerceIntFields(obj, ['s0', 's1', 's2', 's3', 's4'])));
+    if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: String(obj.lat || ''), lon: String(obj.lon || '') });
     if (path === 'ir/action') {
-      const r = await blSendFirebaseCmd({ op: 'ir_action', op2: obj.op, idx: obj.idx, hex: obj.hex });
+      const idxNum = (obj.idx !== undefined && obj.idx !== null && obj.idx !== '') ? Number(obj.idx) : undefined;
+      const r = await blSendFirebaseCmd({ op: 'ir_action', op2: obj.op, idx: idxNum, hex: obj.hex });
       setTimeout(() => blLoadIrList(), 900);
       return r;
     }
@@ -708,22 +756,33 @@ async function blPostForm(path, obj) {
   return res;
 }
 
-function blCtrl(p) { return blPostForm('control', p); }
+function blCtrl(p) { return blPostForm('control', blCoerceIntFields(p, ['lamp', 'fan', 'action', 'fft_br', 'fft_spd', 'fft_theme'])); }
 function blScene(s) { return blPostForm('scene', { scene: s }); }
-function blSetSleep(m) { return blPostForm('sleeptimer', { min: m }); }
-function blScr(c, v) { return blPostForm('screen', v !== undefined ? { cmd: c, val: v } : { cmd: c }); }
+function blSetSleep(m) { return blPostForm('sleeptimer', { min: Number(m || 0) }); }
+function blScr(c, v) { return blPostForm('screen', v !== undefined ? { cmd: c, val: Number(v) } : { cmd: c }); }
 
 function blOnSlide(key, val) {
-  if (key === 'lamp' && blEl('blLampPct')) blEl('blLampPct').textContent = Math.round(val * 100 / 255) + '%';
-  if (key === 'fft_br' && blEl('blFftBrLbl')) blEl('blFftBrLbl').textContent = val;
-  if (key === 'fft_spd' && blEl('blFftSpdLbl')) blEl('blFftSpdLbl').textContent = val + '%';
+  const numVal = Number(val);
+  if (key === 'lamp' && blEl('blLampPct')) blEl('blLampPct').textContent = Math.round(numVal * 100 / 255) + '%';
+  if (key === 'fft_br' && blEl('blFftBrLbl')) blEl('blFftBrLbl').textContent = numVal;
+  if (key === 'fft_spd' && blEl('blFftSpdLbl')) blEl('blFftSpdLbl').textContent = numVal + '%';
+  const throttleMs = (getBedlightTransportMode() === 'firebase') ? 220 : 65;
   const now = Date.now();
-  if (now - blSlideAt >= 65) {
-    blSlideAt = now;
+  const sendNow = () => {
     const p = {};
-    p[key] = val;
+    p[key] = numVal;
     blCtrl(p);
+  };
+  if (now - blSlideAt >= throttleMs) {
+    blSlideAt = now;
+    sendNow();
   }
+  if (blSlideTailTimer) clearTimeout(blSlideTailTimer);
+  blSlideTailTimer = setTimeout(() => {
+    blSlideTailTimer = null;
+    blSlideAt = Date.now();
+    sendNow();
+  }, throttleMs + 40);
 }
 
 function blUpdateHeaderChip(d, online) {
@@ -951,16 +1010,16 @@ async function blLoadWeather(force) {
 
 async function blSaveSettings(reset) {
   const body = reset ? { reset: 1 } : {
-    maxDist: blEl('blCMaxDist').value,
-    offDelay: blEl('blCOffDelay').value,
-    nightBr: blEl('blCNightBr').value,
-    eveHour: blEl('blCEveH').value,
-    nigHour: blEl('blCNigH').value,
-    curHour: blEl('blCCurH').value,
-    wakHour: blEl('blCWakH').value,
-    lcdBrAct: blEl('blCLcdBrAct').value,
-    lcdBrDim: blEl('blCLcdBrDim').value,
-    lcdDimSec: blEl('blCLcdDimSec').value
+    maxDist: Number(blEl('blCMaxDist').value),
+    offDelay: Number(blEl('blCOffDelay').value),
+    nightBr: Number(blEl('blCNightBr').value),
+    eveHour: Number(blEl('blCEveH').value),
+    nigHour: Number(blEl('blCNigH').value),
+    curHour: Number(blEl('blCCurH').value),
+    wakHour: Number(blEl('blCWakH').value),
+    lcdBrAct: Number(blEl('blCLcdBrAct').value),
+    lcdBrDim: Number(blEl('blCLcdBrDim').value),
+    lcdDimSec: Number(blEl('blCLcdDimSec').value)
   };
   const r = await blPostForm('settings', body);
   blCfgInit = false;
@@ -969,11 +1028,11 @@ async function blSaveSettings(reset) {
 
 async function blSaveSlots() {
   const body = {
-    s0: blEl('blSlot0').value,
-    s1: blEl('blSlot1').value,
-    s2: blEl('blSlot2').value,
-    s3: blEl('blSlot3').value,
-    s4: blEl('blSlot4').value
+    s0: Number(blEl('blSlot0').value),
+    s1: Number(blEl('blSlot1').value),
+    s2: Number(blEl('blSlot2').value),
+    s3: Number(blEl('blSlot3').value),
+    s4: Number(blEl('blSlot4').value)
   };
   const r = await blPostForm('slots', body);
   blEl('blSlotMsg').textContent = r.ok ? 'Đã lưu 5 ô nút bấm vào Flash NVS!' : 'Lỗi lưu nút bấm!';
@@ -1158,12 +1217,13 @@ async function blLoadLogs() {
     }
     blCachedLogs = txt.trim().split('\n').slice(1).filter(Boolean).map(l => {
       const p = l.split(',');
+      const rs = (p[4] || '').trim();
       const lampBr = parseInt(p[6], 10) || 0;
       return {
         ts: p[0],
         t: parseFloat(p[1]) || 0,
         h: parseFloat(p[2]) || 0,
-        occ: (parseInt(p[4], 10) || 0) > 0,
+        occ: !!(rs && rs !== 'NONE' && rs !== '0'),
         lampBr,
         lamp: lampBr > 0,
         fan: (parseInt(p[7], 10) || 0) > 0
@@ -1423,16 +1483,18 @@ async function loadBedlightHostSetting() {
   const inp = blEl('bedlightHostInput');
   if (inp) {
     inp.value = getBedlightFallbackHost();
-    try {
-      const res = await fetch(getBedlightApiBase() + '/api/bedlight/config');
-      if (res.ok) {
-        const cfg = await res.json();
-        if (cfg.bedlightHost) {
-          inp.value = cfg.bedlightHost;
-          localStorage.setItem('ee_bedlight_host', cfg.bedlightHost);
+    if (getBedlightTransportMode() === 'gateway') {
+      try {
+        const res = await fetch(getBedlightApiBase() + '/api/bedlight/config');
+        if (res.ok) {
+          const cfg = await res.json();
+          if (cfg.bedlightHost) {
+            inp.value = cfg.bedlightHost;
+            localStorage.setItem('ee_bedlight_host', cfg.bedlightHost);
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
   }
   loadTunnelConfigSetting();
 }
@@ -1443,6 +1505,7 @@ async function loadTunnelConfigSetting() {
   const badge = blEl('tunnelModeBadge');
   const st = blEl('tunnelConfigStatus');
   if (!urlIn || !tokIn) return;
+  if (getBedlightTransportMode() !== 'gateway') return;
   try {
     const res = await fetch(getBedlightApiBase() + '/api/tunnel/config');
     if (!res.ok) return;
@@ -1544,9 +1607,9 @@ async function blLoadOtaTargets() {
   const st = blEl('blOtaStatus');
   if (mode === 'direct') {
     if (sel) {
-      sel.value = 'bedlight';
-      sel.disabled = true;
+      sel.disabled = false;
       sel.options[0].textContent = `Smart Bedlight (${window.location.hostname} - Direct Web OTA)`;
+      sel.options[1].textContent = `LED Matrix FFT 32x16 (192.168.100.145 - Direct Web OTA)`;
     }
     if (hint) hint.textContent = 'Update.h Direct ESP32 (Không cần PC)';
     return;
@@ -1614,6 +1677,11 @@ async function blStartOtaUpload() {
     let d = {};
     let ok = false;
     if (mode === 'direct') {
+      const otaUrl = (target === 'fft')
+        ? 'http://192.168.100.145/api/ota/firmware'
+        : (target === 'custom'
+            ? `${customIp.startsWith('http') ? customIp.replace(/\/+$/, '') : 'http://' + customIp}/api/ota/firmware`
+            : `${window.location.origin}/api/ota/firmware`);
       d = await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.upload.onprogress = e => {
@@ -1625,7 +1693,7 @@ async function blStartOtaUpload() {
           try { resolve(JSON.parse(xhr.responseText || '{}')); } catch (e) { resolve({ ok: xhr.status === 200 }); }
         };
         xhr.onerror = () => reject(new Error('Mất kết nối trong lúc nạp OTA'));
-        xhr.open('POST', window.location.origin + '/api/ota/firmware');
+        xhr.open('POST', otaUrl);
         xhr.send(fd);
       });
       ok = Boolean(d && d.ok);
@@ -1666,6 +1734,13 @@ async function saveBedlightHostSetting() {
   if (!inp) return;
   const val = inp.value.trim() || 'esp32-s3-bedlight.local';
   localStorage.setItem('ee_bedlight_host', val);
+  if (getBedlightTransportMode() !== 'gateway') {
+    if (st) {
+      st.textContent = '✓ Đã lưu địa chỉ Bedlight trên trình duyệt.';
+      st.className = 'text-[11px] text-center text-emerald-400 font-medium';
+    }
+    return;
+  }
   if (st) {
     st.textContent = 'Đang lưu cấu hình Bedlight lên Gateway...';
     st.className = 'text-[11px] text-center text-sky-400 font-medium';

@@ -357,6 +357,10 @@ async function fetchEasyEdaPins(lcscCode) {
       pins.sort((a, b) => parseInt(a.num, 10) - parseInt(b.num, 10));
     }
     const result = { title: cleanText(res?.title || code), pins };
+    if (_easyEdaPinCache.size >= 200) {
+      const oldestKey = _easyEdaPinCache.keys().next().value;
+      if (oldestKey !== undefined) _easyEdaPinCache.delete(oldestKey);
+    }
     _easyEdaPinCache.set(code, result);
     return result;
   } catch (_) {
@@ -718,11 +722,14 @@ const MODULE_HINT_RE = /\b(module|board|kit|mach|esp32|esp8266|arduino|nano|uno|
 
 function isPrivateOrLocalHostname(hostname = '') {
   const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (/^127\.|^10\.|^192\.168\.|^0\./.test(h)) return true;
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (/^\d+$/.test(h) || /^0x[0-9a-f.]+$/i.test(h)) return true;
+  if (/^127\.|^10\.|^192\.168\.|^0\.|^169\.254\./.test(h)) return true;
   const m172 = h.match(/^172\.(\d+)\./);
   if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
-  if (h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
+  const m100 = h.match(/^100\.(\d+)\./);
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true;
+  if (h === '::' || h === '::1' || h.startsWith('::ffff:') || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
   return false;
 }
 
@@ -1455,6 +1462,15 @@ async function callGeminiInteractions(name, geminiApiKey, preferredModel = '') {
 
 async function callOpenAiOverview(name, apiKey, baseUrl, model) {
   const cleanBase = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/$/, '');
+  let parsedBase;
+  try {
+    parsedBase = new URL(cleanBase);
+  } catch (_) {
+    return { ok: false, message: 'Base URL không hợp lệ', modelUsed: model || 'luna-6.0' };
+  }
+  if (parsedBase.protocol !== 'https:' || isPrivateOrLocalHostname(parsedBase.hostname)) {
+    return { ok: false, message: 'Base URL phải là HTTPS công khai hợp lệ', modelUsed: model || 'luna-6.0' };
+  }
   const cleanModel = (model || 'luna-6.0').trim() || 'luna-6.0';
   const prompt = getAiComponentPrompt(name);
   const headers = { 'Content-Type': 'application/json' };
@@ -1470,7 +1486,7 @@ async function callOpenAiOverview(name, apiKey, baseUrl, model) {
         { role: 'user', content: prompt },
       ],
       temperature: 0.1,
-      max_tokens: 120,
+      max_tokens: 350,
     }),
     signal: AbortSignal.timeout(30000),
   });
@@ -1498,6 +1514,11 @@ async function callOpenAiOverview(name, apiKey, baseUrl, model) {
   };
 }
 
+function getFirebaseAiCacheBase(env) {
+  const full = env?.FIREBASE_AI_CACHE_URL || FIREBASE_AI_CACHE_URL;
+  return full.replace(/\.json$/i, '');
+}
+
 async function getFirebaseAiCache(env) {
   const url = env?.FIREBASE_AI_CACHE_URL || FIREBASE_AI_CACHE_URL;
   try {
@@ -1508,6 +1529,24 @@ async function getFirebaseAiCache(env) {
     }
   } catch (_) {}
   return {};
+}
+
+async function getFirebaseAiCacheEntry(key, env) {
+  const base = getFirebaseAiCacheBase(env);
+  try {
+    const r = await fetch(`${base}/${encodeURIComponent(key)}.json`, { cache: 'no-store' });
+    if (r.ok) {
+      const d = await r.json();
+      return (d && typeof d === 'object') ? d : null;
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function deleteFirebaseAiCacheEntry(key, env) {
+  const base = getFirebaseAiCacheBase(env);
+  const r = await fetch(`${base}/${encodeURIComponent(key)}.json`, { method: 'DELETE' });
+  return r.ok;
 }
 
 async function patchFirebaseAiCache(obj, env, method = 'PATCH') {
@@ -1541,7 +1580,25 @@ export default {
       const name = (url.searchParams.get('name') || '').trim();
       const pkg = (url.searchParams.get('pkg') || '').trim();
       if (!name) return jsonRes([]);
-      return jsonRes(await searchPinoutImages(name, pkg, url.origin));
+      const edgeCache = (typeof caches !== 'undefined' && caches.default) ? caches.default : null;
+      const cacheKey = new Request(url.toString(), { method: 'GET' });
+      if (edgeCache) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) return hit;
+      }
+      const items = await searchPinoutImages(name, pkg, url.origin);
+      const res = new Response(JSON.stringify(items), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+          ...CORS_HEADERS,
+        },
+      });
+      if (edgeCache && Array.isArray(items) && items.length > 0) {
+        await edgeCache.put(cacheKey, res.clone());
+      }
+      return res;
     }
 
     if (path === '/api/pinout-svg' && request.method === 'GET') {
@@ -1641,17 +1698,16 @@ export default {
       const name = (data.name || '').trim();
       if (!name) return jsonRes({ ok: false, message: 'Thiếu tên linh kiện' }, 400);
       const cleanKey = name.toUpperCase();
-      const cache = await getFirebaseAiCache(env);
       const altKey = cleanKey.replace(/[\s\-_]/g, '');
+      const keysToTry = altKey && altKey !== cleanKey ? [cleanKey, altKey] : [cleanKey];
       let deleted = false;
-      for (const k of [cleanKey, altKey]) {
-        if (k in cache) {
-          delete cache[k];
-          deleted = true;
+      for (const k of keysToTry) {
+        const exists = await getFirebaseAiCacheEntry(k, env);
+        if (exists) {
+          if (await deleteFirebaseAiCacheEntry(k, env)) deleted = true;
         }
       }
       if (deleted) {
-        await patchFirebaseAiCache(cache, env, 'PUT');
         return jsonRes({ ok: true, deleted: cleanKey });
       }
       return jsonRes({ ok: false, message: 'Không tìm thấy' }, 404);
@@ -1692,9 +1748,8 @@ export default {
 
       const cleanKey = name.toUpperCase();
       if (!skipCache) {
-        const cache = await getFirebaseAiCache(env);
-        if (cache[cleanKey]) {
-          const c = cache[cleanKey];
+        const c = await getFirebaseAiCacheEntry(cleanKey, env);
+        if (c) {
           return jsonRes({
             ok: true,
             desc: c.desc || '',

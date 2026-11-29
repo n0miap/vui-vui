@@ -810,7 +810,40 @@
       document.getElementById('pinoutAutoResults').classList.add('hidden');
     }
 
-    // Hỗ trợ Ctrl + V dán ảnh trực tiếp từ clipboard vào ô Pinout
+    // Hỗ trợ Ctrl + V dán ảnh trực tiếp từ clipboard vào ô Pinout (tự nén <= 900px để nhẹ Vault)
+    function compressPastedImageDataUrl(rawDataUrl, maxDim = 900) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (w > maxDim || h > maxDim) {
+              const scale = maxDim / Math.max(w, h);
+              w = Math.max(1, Math.round(w * scale));
+              h = Math.max(1, Math.round(h * scale));
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            let out = canvas.toDataURL('image/webp', 0.82);
+            if (!out || !out.startsWith('data:image/webp')) {
+              out = canvas.toDataURL('image/jpeg', 0.82);
+            }
+            resolve((out && out.length < rawDataUrl.length) ? out : rawDataUrl);
+          } catch (_) {
+            resolve(rawDataUrl);
+          }
+        };
+        img.onerror = () => resolve(rawDataUrl);
+        img.src = rawDataUrl;
+      });
+    }
+
     function setupPinoutClipboardPaste() {
       const pinoutInput = document.getElementById('partPinout');
       if (!pinoutInput) return;
@@ -822,10 +855,10 @@
             e.preventDefault();
             const blob = item.getAsFile();
             const reader = new FileReader();
-            reader.onload = (event) => {
-              const base64Url = event.target.result;
-              pinoutInput.value = base64Url;
-              showPinoutPreview(base64Url);
+            reader.onload = async (event) => {
+              const compressedUrl = await compressPastedImageDataUrl(event.target.result);
+              pinoutInput.value = compressedUrl;
+              showPinoutPreview(compressedUrl);
               document.getElementById('pinoutAutoResults').classList.add('hidden');
             };
             reader.readAsDataURL(blob);

@@ -1,7 +1,30 @@
-const CACHE_NAME = 'ee-bedlight-pwa-v6';
+const CACHE_NAME = 'ee-bedlight-pwa-v7';
+const APP_SHELL = [
+  './',
+  './index.html',
+  './manifest.json',
+  './js/ai_cache.js',
+  './js/data.js',
+  './js/auth.js',
+  './js/cloud.js',
+  './js/ai.js',
+  './js/knowledge_db.js',
+  './js/pinout.js',
+  './js/boxes.js',
+  './js/projects.js',
+  './js/batch_scan.js',
+  './js/achievement74.js',
+  './js/bedlight.js',
+  './js/app.js'
+];
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) => Promise.allSettled(APP_SHELL.map((u) => cache.add(u))))
+      .catch(() => {})
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {

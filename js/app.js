@@ -2,6 +2,22 @@
 // MODULE: MAIN APP CONTROLLER (ĐIỀU KHIỂN CHÍNH, RENDER KHO & FORM LINH KIỆN)
 // =========================================================================
 
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeHttpUrl(url) {
+      const s = String(url ?? '').trim();
+      if (!s) return '';
+      if (/^https?:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) return s;
+      return '';
+    }
+
     function init() {
       // Đảm bảo categories là mảng hợp lệ, loại bỏ trùng lặp và bao gồm các phân loại đang có của parts
       if (!Array.isArray(categories) || categories.length === 0) {
@@ -44,6 +60,7 @@
         const normalizedShops = p.buyShops || generateShopLinksForPart(p.name, p.package || '');
         const verifiedMin = typeof getMinPriceString === 'function' ? getMinPriceString(normalizedShops, p.customBuyMeta || null) : '';
         return {
+          ...p,
           pinout: p.pinout ? p.pinout.trim().replace(/ /g, '%20') : '',
           inUse: Number(p.inUse || 0),
           minQty: p.minQty !== undefined ? Number(p.minQty) : 2,
@@ -55,10 +72,6 @@
           datasheet: p.datasheet || '',
           buyUrl: p.buyUrl || '',
           category: p.category || categories[0] || 'Thụ động / Khác',
-          ...p,
-          cell: cleanCell,
-          subCell: cleanSubCell,
-          favorite: !!p.favorite,
           buyShops: normalizedShops,
           minPrice: verifiedMin
         };
@@ -78,6 +91,8 @@
       // Ho tro cuon chuot ngang cho cac thanh tab tren PC
       setTimeout(() => {
         document.querySelectorAll('.overflow-x-auto').forEach(el => {
+          if (el.dataset.wheelBound) return;
+          el.dataset.wheelBound = '1';
           el.addEventListener('wheel', (e) => {
             if (e.deltaY !== 0 && el.scrollWidth > el.clientWidth) {
               e.preventDefault();
@@ -532,6 +547,14 @@
           ? 'border-rose-500/40' 
           : 'border-slate-700/80';
 
+        const safeName = escapeHtml(p.name);
+        const safePkg = escapeHtml(p.package);
+        const safeDesc = escapeHtml(p.desc || p.category);
+        const safeLoc = escapeHtml(p.location);
+        const safeProj = escapeHtml(p.project);
+        const safeDsUrl = safeHttpUrl(p.datasheet);
+        const safeIdAttr = escapeHtml(p.id);
+
         return `
         <div class="bg-slate-800/75 border ${cardBorder} rounded-2xl p-3.5 flex flex-col justify-between gap-3 hover:border-slate-600 transition">
           <div>
@@ -539,20 +562,20 @@
             <div class="flex items-start justify-between gap-2">
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <h3 class="font-bold text-base text-white tracking-wide truncate">${p.name}</h3>
+                  <h3 class="font-bold text-base text-white tracking-wide truncate">${safeName}</h3>
                   ${p.favorite ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 font-medium"><i data-lucide="star" class="w-2.5 h-2.5 fill-amber-300"></i>Ghim</span>` : ''}
-                  ${p.package ? `<span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 font-mono">${p.package}</span>` : ''}
-                  ${isLogicCategory(p.category) ? `<span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium">${p.subCategory || determineLogicSubcategory(p.name, p.desc)}</span>` : ''}
-                  ${isAnalogCategory(p.category) ? `<span class="text-[10px] px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium">${p.subCategory || determineAnalogSubcategory(p.name, p.desc)}</span>` : ''}
+                  ${p.package ? `<span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 font-mono">${safePkg}</span>` : ''}
+                  ${isLogicCategory(p.category) ? `<span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium">${escapeHtml(p.subCategory || determineLogicSubcategory(p.name, p.desc))}</span>` : ''}
+                  ${isAnalogCategory(p.category) ? `<span class="text-[10px] px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium">${escapeHtml(p.subCategory || determineAnalogSubcategory(p.name, p.desc))}</span>` : ''}
                   ${needBuy ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 font-medium">Sắp hết</span>` : ''}
                 </div>
-                <p class="text-xs text-slate-400 mt-0.5 line-clamp-1">${p.desc || p.category}</p>
+                <p class="text-xs text-slate-400 mt-0.5 line-clamp-1">${safeDesc}</p>
               </div>
               <div class="flex items-center gap-1 shrink-0">
-                <button onclick="toggleFavorite('${p.id}', event)" class="p-1 rounded-lg hover:bg-slate-700/80 transition ${p.favorite ? 'text-amber-400' : 'text-slate-500 hover:text-amber-400'}" title="${p.favorite ? 'Bỏ ghim' : 'Ghim linh kiện lên đầu'}">
+                <button onclick="toggleFavorite('${safeIdAttr}', event)" class="p-1 rounded-lg hover:bg-slate-700/80 transition ${p.favorite ? 'text-amber-400' : 'text-slate-500 hover:text-amber-400'}" title="${p.favorite ? 'Bỏ ghim' : 'Ghim linh kiện lên đầu'}">
                   <i data-lucide="star" class="w-4 h-4 ${p.favorite ? 'fill-amber-400' : ''}"></i>
                 </button>
-                <button onclick="openPartModal('${p.id}')" class="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-700/80 transition" title="Chỉnh sửa">
+                <button onclick="openPartModal('${safeIdAttr}')" class="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-700/80 transition" title="Chỉnh sửa">
                   <i data-lucide="edit-3" class="w-4 h-4"></i>
                 </button>
               </div>
@@ -560,18 +583,18 @@
 
             <!-- Nút bấm mở Sơ Đồ Hộp Nhựa (hỗ trợ ngăn con) -->
             <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <button onclick="locateInBox('${p.boxId}', '${p.cell}', '${p.subCell || ''}')" class="flex items-center gap-1.5 text-xs text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 px-2.5 py-1 rounded-lg transition max-w-full" title="Bấm để xem vị trí ô trên sơ đồ hộp">
+              <button onclick="locateInBox('${escapeHtml(p.boxId)}', '${escapeHtml(p.cell)}', '${escapeHtml(p.subCell || '')}')" class="flex items-center gap-1.5 text-xs text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 px-2.5 py-1 rounded-lg transition max-w-full" title="Bấm để xem vị trí ô trên sơ đồ hộp">
                 <i data-lucide="grid" class="w-3.5 h-3.5 shrink-0"></i>
-                <span class="truncate max-w-[150px] sm:max-w-none">${p.location}</span>
-                ${p.subCell ? `<span class="px-1.5 py-0.2 rounded bg-amber-500/25 text-amber-200 text-[10px] font-mono font-semibold shrink-0">Ngăn ${p.subCell}</span>` : ''}
+                <span class="truncate max-w-[150px] sm:max-w-none">${safeLoc}</span>
+                ${p.subCell ? `<span class="px-1.5 py-0.2 rounded bg-amber-500/25 text-amber-200 text-[10px] font-mono font-semibold shrink-0">Ngăn ${escapeHtml(p.subCell)}</span>` : ''}
               </button>
-              ${p.datasheet ? `<a href="${p.datasheet}" target="_blank" class="text-[11px] px-2 py-1 rounded-lg bg-slate-700/70 hover:bg-slate-700 text-sky-300 flex items-center gap-1"><i data-lucide="file-text" class="w-3 h-3"></i>PDF</a>` : ''}
-              <button onclick="openBuyModal('${p.id}')" class="text-[11px] px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 flex items-center gap-1 transition" title="So sánh giá & Đặt mua từ 4 shop: Tuyết Nga, HShop, Caka, Shopee">
+              ${safeDsUrl ? `<a href="${escapeHtml(safeDsUrl)}" target="_blank" rel="noopener noreferrer" class="text-[11px] px-2 py-1 rounded-lg bg-slate-700/70 hover:bg-slate-700 text-sky-300 flex items-center gap-1"><i data-lucide="file-text" class="w-3 h-3"></i>PDF</a>` : ''}
+              <button onclick="openBuyModal('${safeIdAttr}')" class="text-[11px] px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 flex items-center gap-1 transition" title="So sánh giá & Đặt mua từ 4 shop: Tuyết Nga, HShop, Caka, Shopee">
                 <i data-lucide="shopping-bag" class="w-3 h-3 text-rose-400"></i>
                 <span>Mua</span>
-                ${p.minPrice ? `<span class="text-[10px] text-amber-300 font-mono font-bold ml-0.5">(${p.minPrice})</span>` : ''}
+                ${p.minPrice ? `<span class="text-[10px] text-amber-300 font-mono font-bold ml-0.5">(${escapeHtml(p.minPrice)})</span>` : ''}
               </button>
-              <button onclick="openReplaceModal('${p.id}')" class="text-[11px] px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 transition" title="Tra cứu IC thay thế tương đương & đối chiếu kho">
+              <button onclick="openReplaceModal('${safeIdAttr}')" class="text-[11px] px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 transition" title="Tra cứu IC thay thế tương đương & đối chiếu kho">
                 <i data-lucide="git-compare" class="w-3 h-3 text-emerald-400"></i>
                 <span>Thay thế</span>
               </button>
@@ -581,9 +604,9 @@
               <div class="mt-2 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-2.5 py-1.5 flex items-center justify-between text-[11px] text-emerald-300">
                 <span class="flex items-center gap-1.5 truncate">
                   <i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400 shrink-0"></i>
-                  <span class="truncate">Sẵn có thay thế: <b>${inStockAlts[0].name}</b> (${inStockAlts[0].qty} con)</span>
+                  <span class="truncate">Sẵn có thay thế: <b>${escapeHtml(inStockAlts[0].name)}</b> (${Number(inStockAlts[0].qty || 0)} con)</span>
                 </span>
-                <button onclick="openReplaceModal('${p.id}')" class="text-[11px] text-emerald-400 hover:text-emerald-200 underline font-medium ml-1 shrink-0">Xem</button>
+                <button onclick="openReplaceModal('${safeIdAttr}')" class="text-[11px] text-emerald-400 hover:text-emerald-200 underline font-medium ml-1 shrink-0">Xem</button>
               </div>
             ` : ''}
 
@@ -592,16 +615,16 @@
               <div class="flex items-center gap-1.5 min-w-0">
                 <i data-lucide="zap" class="w-3.5 h-3.5 ${p.inUse > 0 ? 'text-sky-400' : 'text-slate-600'} shrink-0"></i>
                 <div class="truncate">
-                  <span onclick="editInUseDirect('${p.id}', this, event)" class="${p.inUse > 0 ? 'text-sky-300 font-medium' : 'text-slate-500'} cursor-pointer hover:underline" title="Bấm vào để sửa nhanh số lượng cắm mạch">Cắm mạch: ${p.inUse || 0}</span>
-                  ${p.project ? `<span class="text-slate-400 text-[11px] block truncate" title="${p.project}">• ${p.project}</span>` : ''}
+                  <span onclick="editInUseDirect('${safeIdAttr}', this, event)" class="${p.inUse > 0 ? 'text-sky-300 font-medium' : 'text-slate-500'} cursor-pointer hover:underline" title="Bấm vào để sửa nhanh số lượng cắm mạch">Cắm mạch: ${Number(p.inUse || 0)}</span>
+                  ${p.project ? `<span class="text-slate-400 text-[11px] block truncate" title="${safeProj}">• ${safeProj}</span>` : ''}
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0 ml-2">
-                <button onclick="moveStock('${p.id}', 'to_board')" class="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 text-[11px] font-medium transition active:scale-95" title="Lấy 1 con từ hộp cắm lên mạch">
+                <button onclick="moveStock('${safeIdAttr}', 'to_board')" class="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 text-[11px] font-medium transition active:scale-95" title="Lấy 1 con từ hộp cắm lên mạch">
                   → Mạch
                 </button>
                 ${p.inUse > 0 ? `
-                <button onclick="moveStock('${p.id}', 'to_box')" class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium transition active:scale-95" title="Rút 1 con từ mạch cất lại vào hộp">
+                <button onclick="moveStock('${safeIdAttr}', 'to_box')" class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium transition active:scale-95" title="Rút 1 con từ mạch cất lại vào hộp">
                   ← Hộp
                 </button>` : ''}
               </div>
@@ -610,16 +633,16 @@
 
           <!-- Cụm nút Pinout & Tăng giảm số lượng Trong Hộp -->
           <div class="flex items-center justify-between pt-2 border-t border-slate-700/60">
-            <button onclick="openPinoutModal('${p.id}')" class="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-700/70 hover:bg-slate-700 text-slate-200 transition active:scale-95">
+            <button onclick="openPinoutModal('${safeIdAttr}')" class="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-700/70 hover:bg-slate-700 text-slate-200 transition active:scale-95">
               <i data-lucide="cpu" class="w-3.5 h-3.5 text-emerald-400"></i>
               Pinout & Note
             </button>
 
             <div class="flex items-center gap-1.5">
               <span class="text-[11px] text-slate-400 mr-0.5">Trong hộp:</span>
-              <button onclick="changeQty('${p.id}', -1)" class="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-slate-700 hover:bg-rose-600/80 active:scale-95 text-white font-bold flex items-center justify-center transition text-sm sm:text-xs" aria-label="Giảm 1">-</button>
-              <span onclick="editQtyDirect('${p.id}', this, event)" class="min-w-[40px] text-center font-mono font-bold text-sm py-0.5 px-2 rounded-lg border ${qtyBadge} cursor-pointer hover:ring-2 hover:ring-emerald-400/80 hover:scale-105 active:scale-95 transition" title="Bấm vào số để nhập nhanh số lượng">${p.qty}</span>
-              <button onclick="changeQty('${p.id}', 1)" class="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-slate-700 hover:bg-emerald-600/80 active:scale-95 text-white font-bold flex items-center justify-center transition text-sm sm:text-xs" aria-label="Tăng 1">+</button>
+              <button onclick="changeQty('${safeIdAttr}', -1)" class="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-slate-700 hover:bg-rose-600/80 active:scale-95 text-white font-bold flex items-center justify-center transition text-sm sm:text-xs" aria-label="Giảm 1">-</button>
+              <span onclick="editQtyDirect('${safeIdAttr}', this, event)" class="min-w-[40px] text-center font-mono font-bold text-sm py-0.5 px-2 rounded-lg border ${qtyBadge} cursor-pointer hover:ring-2 hover:ring-emerald-400/80 hover:scale-105 active:scale-95 transition" title="Bấm vào số để nhập nhanh số lượng">${Number(p.qty || 0)}</span>
+              <button onclick="changeQty('${safeIdAttr}', 1)" class="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-slate-700 hover:bg-emerald-600/80 active:scale-95 text-white font-bold flex items-center justify-center transition text-sm sm:text-xs" aria-label="Tăng 1">+</button>
             </div>
           </div>
         </div>`;
@@ -972,6 +995,8 @@
         { id: 'buyModal', close: typeof closeBuyModal === 'function' ? closeBuyModal : null },
         { id: 'replaceModal', close: typeof closeReplaceModal === 'function' ? closeReplaceModal : null },
         { id: 'achievement74Modal', close: typeof close74AchievementModal === 'function' ? close74AchievementModal : null },
+        { id: 'knowledgeModal', close: typeof closeKnowledgeModal === 'function' ? closeKnowledgeModal : null },
+        { id: 'analogGuideModal', close: typeof closeAnalogGuideModal === 'function' ? closeAnalogGuideModal : null },
         { id: 'partModal', close: typeof closePartModal === 'function' ? closePartModal : null },
         { id: 'pinoutModal', close: typeof closePinoutModal === 'function' ? closePinoutModal : null },
         { id: 'batchEnrichModal', close: typeof closeBatchEnrichModal === 'function' ? closeBatchEnrichModal : null },
@@ -989,6 +1014,7 @@
             m.close();
           } else {
             el.classList.add('hidden');
+            document.body.style.overflow = '';
           }
           return true;
         }
@@ -998,6 +1024,7 @@
       const visibleModals = Array.from(document.querySelectorAll('.fixed.inset-0:not(.hidden)')).filter(el => el.id !== 'authGateOverlay');
       if (visibleModals.length > 0) {
         visibleModals[visibleModals.length - 1].classList.add('hidden');
+        document.body.style.overflow = '';
         return true;
       }
       return false;

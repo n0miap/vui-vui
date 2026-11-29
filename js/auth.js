@@ -646,7 +646,8 @@ async function initAuthGate() {
     window.eeAuthSession = saved;
     try {
       const accRes = await fetch(getCurrentAccountUrl(saved.userId), { cache: 'no-store' });
-      const acc = accRes.ok ? await accRes.json() : null;
+      if (!accRes.ok) throw new Error('HTTP ' + accRes.status);
+      const acc = await accRes.json();
       if (!acc || acc.authVerifier !== saved.authVerifier) {
         // Tài khoản đã đổi mật khẩu hoặc không còn hợp lệ
         _clearSessionStorage();
@@ -968,12 +969,13 @@ function handleAuthLogout(skipConfirm = false) {
   boxes = [];
   categories = [...DEFAULT_CATEGORIES];
   projects = [];
-  ['ee_inventory_parts', 'ee_inventory_boxes', 'ee_inventory_categories', 'ee_inventory_projects', 'ee_gemini_api_key', 'ee_openai_api_key'].forEach((k) => {
+  ['ee_inventory_parts', 'ee_inventory_boxes', 'ee_inventory_categories', 'ee_inventory_projects', 'ee_inventory_auto_backup', 'ee_gemini_api_key', 'ee_openai_api_key'].forEach((k) => {
     try { localStorage.removeItem(k); } catch (_) {}
   });
   if (typeof updateAiSettingsUI === 'function') updateAiSettingsUI();
-  if (typeof stopBedlightRealtime === 'function') stopBedlightRealtime();
+  if (typeof stopBedlightRealtime === 'function') stopBedlightRealtime(true);
   if (typeof switchWorkspaceApp === 'function') switchWorkspaceApp('inventory');
+  if (typeof renderParts === 'function') renderParts();
 
   const accModal = document.getElementById('accountModal');
   if (accModal) accModal.classList.add('hidden');
@@ -1072,19 +1074,18 @@ async function handleChangePassword(e) {
     };
     const newEnv = await encryptVaultJson(plainVault, newKeys.encKey, newKeys.macKey, newSaltB64);
 
-    const rAcc = await fetch(getCurrentAccountUrl(), {
+    const userBaseUrl = getCurrentAccountUrl().replace(/\/account\.json$/, '.json');
+    const rAtomic = await fetch(userBaseUrl, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ salt: newSaltB64, authVerifier: newVerifier, updatedAt: new Date().toISOString() }),
+      body: JSON.stringify({
+        'account/salt': newSaltB64,
+        'account/authVerifier': newVerifier,
+        'account/updatedAt': new Date().toISOString(),
+        'vault': newEnv,
+      }),
     });
-    if (!rAcc.ok) throw new Error('Lỗi cập nhật tài khoản trên Cloud');
-
-    const rVault = await fetch(getCurrentVaultUrl(), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newEnv),
-    });
-    if (!rVault.ok) throw new Error('Lỗi mã hóa lại kho trên Cloud');
+    if (!rAtomic.ok) throw new Error('Lỗi cập nhật tài khoản & mã hóa lại kho trên Cloud');
 
     const updatedSess = {
       ...s,

@@ -4,9 +4,11 @@
 
     // ================= MODAL 7: AUTO QUÉT MÔ TẢ & PINOUT TOÀN KHO =================
     let isBatchRunning = false;
+    let batchCompleted = false;
     let batchAbortController = null;
 
     function openBatchEnrichModal() {
+      batchCompleted = false;
       renderBatchModalStats();
       document.getElementById('batchProgressWrapper').classList.add('hidden');
       document.getElementById('batchSummaryNotice').textContent = '';
@@ -46,6 +48,10 @@
     }
 
     async function toggleBatchEnrich() {
+      if (batchCompleted && !isBatchRunning) {
+        closeBatchEnrichModal();
+        return;
+      }
       if (isBatchRunning) {
         isBatchRunning = false;
         if (batchAbortController) batchAbortController.abort();
@@ -115,8 +121,7 @@
         const pct = Math.round(((i + 1) / targets.length) * 100);
         progressBar.style.width = pct + '%';
         percentText.innerText = `${pct}% (${i + 1}/${targets.length})`;
-        currentItemText.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Đang xử lý: <b>${p.name}</b>...`;
-        lucide.createIcons();
+        currentItemText.innerHTML = `<span class="inline-block w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full animate-spin"></span> Đang xử lý: <b>${typeof escapeHtml === 'function' ? escapeHtml(p.name) : p.name}</b>...`;
 
         let changes = [];
 
@@ -224,6 +229,7 @@
       }
 
       isBatchRunning = false;
+      batchCompleted = true;
       btn.innerHTML = '<i data-lucide="check" class="w-4 h-4"></i> Hoàn tất';
       btn.className = 'px-4 py-2 rounded-lg bg-emerald-600 text-white font-bold text-xs transition flex items-center gap-1.5';
       currentItemText.innerHTML = `<span class="text-emerald-400 font-bold flex items-center gap-1"><i data-lucide="check-circle" class="w-4 h-4"></i> Quét hoàn tất!</span>`;

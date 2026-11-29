@@ -231,10 +231,12 @@ function exportAiCacheToFile() {
   const jsonStr = JSON.stringify(_aiRuntimeCache, null, 2);
   const jsContent = `// =========================================================================\n// AI COMPONENT KNOWLEDGE CACHE (BỘ NHỚ LINH KIỆN ĐÃ TỪNG TRA CỨU AI)\n// Tự động lưu trữ vĩnh viễn trên máy - Tra cứu lại tốn 0 token, 0ms!\n// =========================================================================\n\nconst AI_CACHE = ${jsonStr};\n\nif (typeof window !== 'undefined') {\n  window.AI_CACHE = AI_CACHE;\n}\n`;
   const blob = new Blob([jsContent], { type: 'application/javascript;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = blobUrl;
   a.download = 'ai_cache.js';
   a.click();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 }
 
 // ================= 2. CẤU HÌNH GEMINI (ƯU TIÊN 1) & CHATGPT/LUNA (ƯU TIÊN 2) =================
@@ -652,7 +654,7 @@ async function fetchOpenAiOverview(rawName, options = {}) {
           { role: "user", content: prompt }
         ],
         temperature: 0.1,
-        max_tokens: 120
+        max_tokens: 350
       }),
       signal: AbortSignal.timeout(35000)
     });
