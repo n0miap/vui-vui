@@ -304,10 +304,10 @@ function buildBedlightUI() {
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Ngưỡng Radar (cm)<input id="blCMaxDist" type="number" min="0" max="1000" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Trễ tắt Radar (giây)<input id="blCOffDelay" type="number" min="0" max="3600" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng đèn ngủ (0..255)<input id="blCNightBr" type="number" min="0" max="255" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tối (0..23h)<input id="blCEveH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ đêm (0..23h)<input id="blCNigH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tắt hẳn (0..23h)<input id="blCCurH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
-              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ thức dậy (0..23h)<input id="blCWakH" type="number" min="0" max="23" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tối (HH:MM)<input id="blCEveT" type="time" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ đêm (HH:MM)<input id="blCNigT" type="time" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ tắt hẳn (HH:MM)<input id="blCCurT" type="time" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Giờ thức dậy (HH:MM)<input id="blCWakT" type="time" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD ngày (0..255)<input id="blCLcdBrAct" type="number" min="0" max="255" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Sáng LCD đêm (0..255)<input id="blCLcdBrDim" type="number" min="0" max="255" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Tự mờ LCD sau (0=Tắt, s)<input id="blCLcdDimSec" type="number" min="0" max="3600" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"></div>
@@ -755,7 +755,7 @@ async function blPostForm(path, obj) {
     if (path === 'scene') return blSendFirebaseCmd({ op: 'scene', scene: obj.scene });
     if (path === 'sleeptimer') return blSendFirebaseCmd({ op: 'sleeptimer', min: Number(obj.min || 0) });
     if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, blCoerceIntFields(obj, ['val'])));
-    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'eveHour', 'nigHour', 'curHour', 'wakHour', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec'])));
+    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec'])));
     if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, blCoerceIntFields(obj, ['s0', 's1', 's2', 's3', 's4'])));
     if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: String(obj.lat || ''), lon: String(obj.lon || '') });
     if (path === 'ir/action') {
@@ -919,13 +919,14 @@ function blApplyStatus(d, isOnline = true) {
 
   if (!blCfgInit && d.settings) {
     blCfgInit = true;
+    const fmtHM = (h, m) => String(Math.max(0, Math.min(23, Number(h) || 0))).padStart(2, '0') + ':' + String(Math.max(0, Math.min(59, Number(m) || 0))).padStart(2, '0');
     blEl('blCMaxDist').value = d.settings.maxDist;
     blEl('blCOffDelay').value = d.settings.offDelay;
     blEl('blCNightBr').value = d.settings.nightBr;
-    blEl('blCEveH').value = d.settings.eveHour;
-    blEl('blCNigH').value = d.settings.nigHour;
-    blEl('blCCurH').value = d.settings.curHour;
-    blEl('blCWakH').value = d.settings.wakHour;
+    blEl('blCEveT').value = fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0);
+    blEl('blCNigT').value = fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0);
+    blEl('blCCurT').value = fmtHM(d.settings.curHour, d.settings.curMin ?? 0);
+    blEl('blCWakT').value = fmtHM(d.settings.wakHour, d.settings.wakMin ?? 0);
     if (blEl('blCLcdBrAct')) blEl('blCLcdBrAct').value = d.settings.lcdBrAct ?? 220;
     if (blEl('blCLcdBrDim')) blEl('blCLcdBrDim').value = d.settings.lcdBrDim ?? 15;
     if (blEl('blCLcdDimSec')) blEl('blCLcdDimSec').value = d.settings.lcdDimSec ?? 25;
@@ -1040,14 +1041,19 @@ async function blLoadWeather(force) {
 }
 
 async function blSaveSettings(reset) {
+  const parseHM = v => { const p = String(v || '0:0').split(':'); return [parseInt(p[0], 10) || 0, parseInt(p[1], 10) || 0]; };
+  const [eh, em] = parseHM(blEl('blCEveT').value);
+  const [nh, nm] = parseHM(blEl('blCNigT').value);
+  const [ch, cm] = parseHM(blEl('blCCurT').value);
+  const [wh, wm] = parseHM(blEl('blCWakT').value);
   const body = reset ? { reset: 1 } : {
     maxDist: Number(blEl('blCMaxDist').value),
     offDelay: Number(blEl('blCOffDelay').value),
     nightBr: Number(blEl('blCNightBr').value),
-    eveHour: Number(blEl('blCEveH').value),
-    nigHour: Number(blEl('blCNigH').value),
-    curHour: Number(blEl('blCCurH').value),
-    wakHour: Number(blEl('blCWakH').value),
+    eveHour: eh, eveMin: em,
+    nigHour: nh, nigMin: nm,
+    curHour: ch, curMin: cm,
+    wakHour: wh, wakMin: wm,
     lcdBrAct: Number(blEl('blCLcdBrAct').value),
     lcdBrDim: Number(blEl('blCLcdBrDim').value),
     lcdDimSec: Number(blEl('blCLcdDimSec').value)
