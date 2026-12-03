@@ -929,7 +929,8 @@ function blApplyStatus(d, isOnline = true) {
   fb.textContent = d.fftOnline ? (d.fftOn ? 'TRỰC TUYẾN (BẬT)' : 'TRỰC TUYẾN (TẮT)') : 'NGOẠI TUYẾN';
   fb.className = `text-[11px] px-2.5 py-0.5 rounded-full border ${d.fftOnline ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/15 border-amber-500/40 text-amber-300'}`;
 
-  blEl('blFftMode').textContent = d.fftMode == 2 ? 'TỰ ĐỘNG SYNC' : (d.fftMode == 1 ? 'THỦ CÔNG' : 'TẮT');
+  const fftModeTxt = d.fftMode == 2 ? (d.fftOn ? 'TỰ ĐỘNG SYNC' : 'TỰ ĐỘNG (TẮT)') : (d.fftMode == 1 ? (d.fftAutoMode !== false ? 'THỦ CÔNG (TẠM)' : 'THỦ CÔNG') : 'TẮT');
+  blEl('blFftMode').textContent = fftModeTxt;
   const blThemeLabels = ['0: F1', '1: Lửa', '2: Mưa', '3: Sóng', '4: Nyan', '5: Bánh kem', '6: Giờ+TT', '7: Sao băng'];
   blEl('blFftTheme').textContent = blThemeLabels[d.fftTheme] || `Chủ đề ${d.fftTheme}`;
   const rainBanner = blEl('blRainAlertBanner');
@@ -953,7 +954,7 @@ function blApplyStatus(d, isOnline = true) {
     fftCfgBadge.textContent = d.fftOnline ? (d.fftOn ? 'ON' : 'OFF') : 'OFFLINE';
     fftCfgBadge.className = `text-[11px] px-2.5 py-0.5 rounded-full border ${d.fftOnline ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/15 border-amber-500/40 text-amber-300'}`;
     blEl('blFftCfgOnline').textContent = d.fftOnline ? 'Đã kết nối' : 'Mất kết nối';
-    blEl('blFftCfgMode').textContent = d.fftMode == 2 ? 'TỰ ĐỘNG SYNC' : (d.fftMode == 1 ? 'THỦ CÔNG' : 'TẮT');
+    blEl('blFftCfgMode').textContent = fftModeTxt;
     blEl('blFftCfgTheme').textContent = blThemeLabels[d.fftTheme] || `Chủ đề ${d.fftTheme}`;
     blEl('blFftCfgManBr').textContent = `${d.fftBr} (${Math.round(d.fftBr * 100 / 255)}%)`;
     blEl('blCFftSpdPct').textContent = d.fftSpd + '%';
