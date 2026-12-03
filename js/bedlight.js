@@ -154,10 +154,11 @@ function buildBedlightUI() {
         </div>
       </div>
 
-      <!-- 5 SUB-TABS -->
+      <!-- 6 SUB-TABS -->
       <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
         <button onclick="blShowTab(0)" id="blTabBtn_0" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-cyan-600 text-white border-cyan-400">Điều khiển</button>
-        <button onclick="blShowTab(1)" id="blTabBtn_1" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Cài đặt</button>
+        <button onclick="blShowTab(1)" id="blTabBtn_1" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Cài đặt Đèn</button>
+        <button onclick="blShowTab(5)" id="blTabBtn_5" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Cài đặt FFT</button>
         <button onclick="blShowTab(2)" id="blTabBtn_2" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Remote IR</button>
         <button onclick="blShowTab(3)" id="blTabBtn_3" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Thẻ SD &amp; GIF</button>
         <button onclick="blShowTab(4)" id="blTabBtn_4" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Nhật ký &amp; Biểu đồ</button>
@@ -472,6 +473,59 @@ function buildBedlightUI() {
           <div id="blSleepAnalysis" class="mt-3 flex flex-col gap-3"></div>
         </div>
       </div>
+
+      <!-- SUB-TAB 5: CÀI ĐẶT FFT -->
+      <div id="blPane_5" class="hidden flex flex-col gap-3">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
+            <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
+              <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Cài đặt Độ sáng Tự động FFT (NVS Flash)</span>
+              <span id="blFftCfgBadge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">--</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+                Sáng Ban ngày (0..255, 0=Tắt) <b id="blCFftDayPct" class="text-cyan-300">--</b>
+                <input id="blCFftDayBr" type="number" min="0" max="255" step="1" oninput="blEl('blCFftDayPct').textContent=this.value==0?'Tắt':Math.round(this.value*100/255)+'%'" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+              </div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+                Sáng Chiều tối (0..255, 0=Tắt) <b id="blCFftEvePct" class="text-cyan-300">--</b>
+                <input id="blCFftEveBr" type="number" min="0" max="255" step="1" oninput="blEl('blCFftEvePct').textContent=this.value==0?'Tắt':Math.round(this.value*100/255)+'%'" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+              </div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+                Sáng Ban đêm (0..255, cap 18) <b id="blCFftNightPct" class="text-cyan-300">--</b>
+                <input id="blCFftNightBr" type="number" min="0" max="255" step="1" oninput="blEl('blCFftNightPct').textContent=this.value==0?'Tắt':Math.round(this.value*100/255)+'%'" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+              </div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+                Tốc độ hiệu ứng (%) <b id="blCFftSpdPct" class="text-cyan-300">--</b>
+                <input id="blCFftSpdIn" type="number" min="10" max="200" step="5" onchange="blCtrl({fft_spd:this.value})" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+              </div>
+            </div>
+            <div class="flex gap-2 mt-3 text-xs">
+              <button onclick="blSaveFftSettings(false)" class="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu cài đặt FFT</button>
+              <button onclick="if(confirm('Khôi phục cài đặt FFT về mặc định?'))blSaveFftSettings(true)" class="px-3.5 py-2 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định FFT</button>
+            </div>
+            <div id="blFftCfgSaveMsg" class="text-xs text-emerald-400 mt-2"></div>
+            <div id="blFftSchedSummary" class="text-[11px] text-slate-400 mt-1.5">Khung giờ dùng chung từ tab Cài đặt Đèn (Ban đêm chạy Đồng hồ đỏ/cam).</div>
+          </div>
+
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
+            <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
+              <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Trạng thái &amp; Tự động FFT</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-xs mb-3">
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">ESP-NOW: <b id="blFftCfgOnline" class="text-white">--</b></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Chế độ: <b id="blFftCfgMode" class="text-white">--</b></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Chủ đề: <b id="blFftCfgTheme" class="text-white">--</b></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Độ sáng Slider: <b id="blFftCfgManBr" class="text-white">--</b></div>
+            </div>
+            <div class="flex flex-wrap gap-2 text-xs">
+              <button id="blFftCfgAutoBtn" onclick="blCtrl({action:11})" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition">Tự động FFT: --</button>
+              <button onclick="blCtrl({fft_power:'toggle'})" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Bật/Tắt nhanh FFT</button>
+            </div>
+            <div class="text-[11px] text-slate-400 mt-2.5">Khi bật Tự động FFT, bảng LED tự đổi độ sáng theo Ban ngày / Chiều tối / Ban đêm và tắt lúc giới nghiêm hoặc khi rời phòng.</div>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -697,7 +751,7 @@ async function blManualReconnect() {
 
 function blShowTab(idx) {
   blSubTab = idx;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     const pane = blEl('blPane_' + i);
     const btn = blEl('blTabBtn_' + i);
     if (pane) pane.classList.toggle('hidden', i !== idx);
@@ -755,7 +809,7 @@ async function blPostForm(path, obj) {
     if (path === 'scene') return blSendFirebaseCmd({ op: 'scene', scene: obj.scene });
     if (path === 'sleeptimer') return blSendFirebaseCmd({ op: 'sleeptimer', min: Number(obj.min || 0) });
     if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, blCoerceIntFields(obj, ['val'])));
-    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec'])));
+    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'fftDayBr', 'fftEveBr', 'fftNightBr', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec'])));
     if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, blCoerceIntFields(obj, ['s0', 's1', 's2', 's3', 's4'])));
     if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: String(obj.lat || ''), lon: String(obj.lon || '') });
     if (path === 'ir/action') {
@@ -894,6 +948,26 @@ function blApplyStatus(d, isOnline = true) {
   blEl('blFftSpdLbl').textContent = d.fftSpd + '%';
   if (document.activeElement !== blEl('blFftSpd')) blEl('blFftSpd').value = d.fftSpd;
 
+  const fftCfgBadge = blEl('blFftCfgBadge');
+  if (fftCfgBadge) {
+    fftCfgBadge.textContent = d.fftOnline ? (d.fftOn ? 'ON' : 'OFF') : 'OFFLINE';
+    fftCfgBadge.className = `text-[11px] px-2.5 py-0.5 rounded-full border ${d.fftOnline ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/15 border-amber-500/40 text-amber-300'}`;
+    blEl('blFftCfgOnline').textContent = d.fftOnline ? 'Đã kết nối' : 'Mất kết nối';
+    blEl('blFftCfgMode').textContent = d.fftMode == 2 ? 'TỰ ĐỘNG SYNC' : (d.fftMode == 1 ? 'THỦ CÔNG' : 'TẮT');
+    blEl('blFftCfgTheme').textContent = blThemeLabels[d.fftTheme] || `Chủ đề ${d.fftTheme}`;
+    blEl('blFftCfgManBr').textContent = `${d.fftBr} (${Math.round(d.fftBr * 100 / 255)}%)`;
+    blEl('blCFftSpdPct').textContent = d.fftSpd + '%';
+    if (document.activeElement !== blEl('blCFftSpdIn')) blEl('blCFftSpdIn').value = d.fftSpd;
+    const fcab = blEl('blFftCfgAutoBtn');
+    if (fcab) {
+      const fon = d.fftAutoMode !== false;
+      fcab.textContent = fon ? 'Tự động FFT: ĐANG BẬT' : 'Tự động FFT: ĐANG TẮT';
+      fcab.className = fon
+        ? 'px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition'
+        : 'px-3 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white font-semibold transition';
+    }
+  }
+
   Array.from(blEl('blThemeBtns').children).forEach((b, i) => {
     const active = d.fftOnline && d.fftTheme === i;
     b.className = active
@@ -930,6 +1004,16 @@ function blApplyStatus(d, isOnline = true) {
     if (blEl('blCLcdBrAct')) blEl('blCLcdBrAct').value = d.settings.lcdBrAct ?? 220;
     if (blEl('blCLcdBrDim')) blEl('blCLcdBrDim').value = d.settings.lcdBrDim ?? 15;
     if (blEl('blCLcdDimSec')) blEl('blCLcdDimSec').value = d.settings.lcdDimSec ?? 25;
+    if (blEl('blCFftDayBr')) {
+      const fd = d.settings.fftDayBr ?? 150, fe = d.settings.fftEveBr ?? 255, fn = d.settings.fftNightBr ?? 160;
+      blEl('blCFftDayBr').value = fd;
+      blEl('blCFftEveBr').value = fe;
+      blEl('blCFftNightBr').value = fn;
+      blEl('blCFftDayPct').textContent = fd == 0 ? 'Tắt' : Math.round(fd * 100 / 255) + '%';
+      blEl('blCFftEvePct').textContent = fe == 0 ? 'Tắt' : Math.round(fe * 100 / 255) + '%';
+      blEl('blCFftNightPct').textContent = fn == 0 ? 'Tắt' : Math.round(fn * 100 / 255) + '%';
+      blEl('blFftSchedSummary').textContent = `Khung giờ: Ngày ${fmtHM(d.settings.wakHour, d.settings.wakMin ?? 0)}→${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)} | Tối ${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)}→${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)} | Đêm ${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)}→${fmtHM(d.settings.curHour, d.settings.curMin ?? 0)} | Ngủ sâu ${fmtHM(d.settings.curHour, d.settings.curMin ?? 0)}→${fmtHM(d.settings.wakHour, d.settings.wakMin ?? 0)}`;
+    }
     blEl('blLatIn').value = d.lat;
     blEl('blLonIn').value = d.lon;
     if (d.slots) {
@@ -1061,6 +1145,17 @@ async function blSaveSettings(reset) {
   const r = await blPostForm('settings', body);
   blCfgInit = false;
   blEl('blCfgSaveMsg').textContent = r.ok ? 'Đã lưu cấu hình vào Flash NVS!' : 'Lỗi lưu cấu hình!';
+}
+
+async function blSaveFftSettings(reset) {
+  const body = reset ? { reset: 2 } : {
+    fftDayBr: Number(blEl('blCFftDayBr').value),
+    fftEveBr: Number(blEl('blCFftEveBr').value),
+    fftNightBr: Number(blEl('blCFftNightBr').value)
+  };
+  const r = await blPostForm('settings', body);
+  blCfgInit = false;
+  blEl('blFftCfgSaveMsg').textContent = r.ok ? 'Đã lưu cài đặt FFT vào Flash NVS!' : 'Lỗi lưu cài đặt FFT!';
 }
 
 async function blSaveSlots() {
