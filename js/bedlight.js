@@ -32,6 +32,22 @@ let blSlideTailTimer = null;
 let blWxLoaded = false;
 let blLastHealthAt = 0;
 
+const BL_PHONE_WX_INTERVAL_MS = 60000;
+const BL_DEFAULT_HOME_LOC = { lat: '10.7492', lon: '106.6425', name: 'P. Bình Tiên, Q.6' };
+let blHomeLoc = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('ee_bedlight_home_loc') || 'null');
+    if (saved && saved.lat && saved.lon) return Object.assign({}, BL_DEFAULT_HOME_LOC, saved);
+  } catch (e) {}
+  return Object.assign({}, BL_DEFAULT_HOME_LOC);
+})();
+let blHomeLocOverrideUntilMs = 0;
+let blHomeWxLastAt = 0;
+let blPhoneWxTimer = null;
+let blPhoneWxBusy = false;
+let blPhoneLastCoords = null; // { lat, lon, accuracy, name, updatedAt }
+let blGeoNameCache = {};
+
 function blIsHostedRemote() {
   return (
     window.location.protocol === 'https:' &&
@@ -154,18 +170,19 @@ function buildBedlightUI() {
         </div>
       </div>
 
-      <!-- 6 SUB-TABS -->
-      <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-        <button onclick="blShowTab(0)" id="blTabBtn_0" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-cyan-600 text-white border-cyan-400">Điều khiển</button>
-        <button onclick="blShowTab(1)" id="blTabBtn_1" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Cài đặt Đèn</button>
-        <button onclick="blShowTab(5)" id="blTabBtn_5" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Cài đặt FFT</button>
-        <button onclick="blShowTab(2)" id="blTabBtn_2" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Remote IR</button>
-        <button onclick="blShowTab(3)" id="blTabBtn_3" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Thẻ SD &amp; GIF</button>
-        <button onclick="blShowTab(4)" id="blTabBtn_4" class="whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Nhật ký &amp; Biểu đồ</button>
+      <!-- 7 SUB-TABS -->
+      <div role="tablist" aria-label="Mục điều khiển Bedlight" class="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        <button type="button" role="tab" aria-selected="true" onclick="blShowTab(0)" id="blTabBtn_0" class="relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-cyan-600 text-white border-cyan-400 after:content-[''] after:absolute after:inset-x-3 after:bottom-0.5 after:border-b-2 after:border-cyan-200">Điều khiển</button>
+        <button type="button" role="tab" aria-selected="false" onclick="blShowTab(6)" id="blTabBtn_6" class="relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Thời tiết</button>
+        <button type="button" role="tab" aria-selected="false" onclick="blShowTab(1)" id="blTabBtn_1" class="relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Cài đặt Đèn</button>
+        <button type="button" role="tab" aria-selected="false" onclick="blShowTab(5)" id="blTabBtn_5" class="relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Cài đặt FFT</button>
+        <button type="button" role="tab" aria-selected="false" onclick="blShowTab(2)" id="blTabBtn_2" class="relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Remote IR</button>
+        <button type="button" role="tab" aria-selected="false" onclick="blShowTab(3)" id="blTabBtn_3" class="relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Thẻ SD &amp; GIF</button>
+        <button type="button" role="tab" aria-selected="false" onclick="blShowTab(4)" id="blTabBtn_4" class="relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white">Nhật ký &amp; Biểu đồ</button>
       </div>
 
       <!-- SUB-TAB 0: ĐIỀU KHIỂN -->
-      <div id="blPane_0" class="flex flex-col gap-3">
+      <div id="blPane_0" role="tabpanel" aria-labelledby="blTabBtn_0" class="flex flex-col gap-3">
         <!-- Quick Scenes & Sleep Timer -->
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
           <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
@@ -254,47 +271,34 @@ function buildBedlightUI() {
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <!-- Màn hình 2.8" -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
-            <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
-              <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Màn hình 2.8&quot; &amp; Hệ thống</span>
-              <span id="blTabMeta" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">Tab 0</span>
-            </div>
-            <div class="flex flex-wrap gap-1.5 text-xs mb-2">
-              <button onclick="blScr('tab',0)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Chính</button>
-              <button onclick="blScr('tab',5)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Thời tiết</button>
-              <button onclick="blScr('tab',2)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">GIF</button>
-              <button onclick="blScr('tab',3)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">FFT</button>
-              <button onclick="blScr('tab',1)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Cài đặt</button>
-              <button onclick="blScr('tab',4)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Học IR</button>
-              <button onclick="blScr('tab',6)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Giám sát</button>
-            </div>
-            <div class="flex flex-wrap gap-1.5 text-xs">
-              <button onclick="blScr('wake')" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white">Sáng LCD</button>
-              <button onclick="blScr('blank')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Tắt nền LCD</button>
-              <button onclick="blScr('gif_next')" class="px-2.5 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Đổi GIF</button>
-              <button onclick="blScr('gif_pin')" id="blPinBtn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Ghim GIF</button>
-              <button onclick="blScr('gif_hud')" id="blHudBtn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">HUD GIF</button>
-              <button onclick="if(confirm('Khởi động lại ESP32 Bedlight?'))blScr('reboot')" class="px-2.5 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Khởi động lại</button>
-            </div>
+        <!-- Màn hình 2.8" -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
+          <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
+            <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Màn hình 2.8&quot; &amp; Hệ thống</span>
+            <span id="blTabMeta" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">Tab 0</span>
           </div>
-
-          <!-- Thời tiết -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
-            <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
-              <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Thời tiết P. Bình Tiên, Q.6</span>
-              <button onclick="blLoadWeather(true)" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">Làm mới</button>
-            </div>
-            <div id="blRainAlertBanner" class="hidden mb-2.5 px-3 py-2 rounded-xl bg-sky-900/60 border border-sky-400/50 text-sky-100 text-xs font-medium"></div>
-            <div id="blWxHourly" class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center text-xs mb-2.5"><div class="col-span-6 text-slate-400">Đang tải...</div></div>
-            <div id="blWxDaily" class="flex flex-col gap-1 text-xs"></div>
+          <div class="flex flex-wrap gap-1.5 text-xs mb-2">
+            <button onclick="blScr('tab',0)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Chính</button>
+            <button onclick="blScr('tab',5)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Thời tiết</button>
+            <button onclick="blScr('tab',2)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">GIF</button>
+            <button onclick="blScr('tab',3)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">FFT</button>
+            <button onclick="blScr('tab',1)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Cài đặt</button>
+            <button onclick="blScr('tab',4)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Học IR</button>
+            <button onclick="blScr('tab',6)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Giám sát</button>
+          </div>
+          <div class="flex flex-wrap gap-1.5 text-xs">
+            <button onclick="blScr('wake')" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white">Sáng LCD</button>
+            <button onclick="blScr('blank')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Tắt nền LCD</button>
+            <button onclick="blScr('gif_next')" class="px-2.5 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Đổi GIF</button>
+            <button onclick="blScr('gif_pin')" id="blPinBtn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Ghim GIF</button>
+            <button onclick="blScr('gif_hud')" id="blHudBtn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">HUD GIF</button>
+            <button onclick="if(confirm('Khởi động lại ESP32 Bedlight?'))blScr('reboot')" class="px-2.5 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Khởi động lại</button>
           </div>
         </div>
       </div>
 
       <!-- SUB-TAB 1: CÀI ĐẶT -->
-      <div id="blPane_1" class="hidden flex flex-col gap-3">
+      <div id="blPane_1" role="tabpanel" aria-labelledby="blTabBtn_1" class="hidden flex flex-col gap-3">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
             <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
@@ -333,15 +337,18 @@ function buildBedlightUI() {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
             <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
-              <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Tọa độ Thời tiết</span>
+              <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Tọa độ Thời tiết (Ở nhà)</span>
               <button onclick="blSetBinhTien()" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">Mặc định Bình Tiên Q.6</button>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span>Tên</span>
+              <input id="blLocNameIn" type="text" placeholder="P. Bình Tiên, Q.6" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
               <span>Vĩ độ</span>
-              <input id="blLatIn" type="text" class="w-28 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              <input id="blLatIn" type="text" class="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
               <span>Kinh độ</span>
-              <input id="blLonIn" type="text" class="w-28 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              <input id="blLonIn" type="text" class="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
               <button onclick="blSaveLoc()" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white font-medium">Lưu &amp; Cập nhật</button>
+              <button onclick="blSyncHomeToPhoneLocation()" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lấy từ ĐT</button>
             </div>
             <div id="blLocMsg" class="text-xs text-emerald-400 mt-2"></div>
           </div>
@@ -409,7 +416,7 @@ function buildBedlightUI() {
       </div>
 
       <!-- SUB-TAB 2: REMOTE IR -->
-      <div id="blPane_2" class="hidden">
+      <div id="blPane_2" role="tabpanel" aria-labelledby="blTabBtn_2" class="hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
           <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
             <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Cài đặt 30 Phím Remote IR</span>
@@ -428,7 +435,7 @@ function buildBedlightUI() {
       </div>
 
       <!-- SUB-TAB 3: THẺ SD & GIF -->
-      <div id="blPane_3" class="hidden">
+      <div id="blPane_3" role="tabpanel" aria-labelledby="blTabBtn_3" class="hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
           <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
             <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Quản lý Thẻ SD &amp; Thư viện GIF (/gifs)</span>
@@ -451,7 +458,7 @@ function buildBedlightUI() {
       </div>
 
       <!-- SUB-TAB 4: NHẬT KÝ & BIỂU ĐỒ -->
-      <div id="blPane_4" class="hidden">
+      <div id="blPane_4" role="tabpanel" aria-labelledby="blTabBtn_4" class="hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
           <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
             <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Nhật ký Giấc ngủ &amp; Môi trường (/logs/sleep.csv)</span>
@@ -475,7 +482,7 @@ function buildBedlightUI() {
       </div>
 
       <!-- SUB-TAB 5: CÀI ĐẶT FFT -->
-      <div id="blPane_5" class="hidden flex flex-col gap-3">
+      <div id="blPane_5" role="tabpanel" aria-labelledby="blTabBtn_5" class="hidden flex flex-col gap-3">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
             <div class="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
@@ -526,11 +533,76 @@ function buildBedlightUI() {
           </div>
         </div>
       </div>
+
+      <!-- SUB-TAB 6: THỜI TIẾT (2 NHÁNH: Ở NHÀ + THEO ĐIỆN THOẠI) -->
+      <div id="blPane_6" role="tabpanel" aria-labelledby="blTabBtn_6" class="hidden flex flex-col gap-3">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-cyan-400 uppercase tracking-wide">Dự báo Thời tiết — 2 Nhánh</h3>
+              <p class="text-[11px] text-slate-400 mt-0.5">Màn hình LCD Bedlight chỉ hiển thị thời tiết Ở nhà. Nhánh Điện thoại tự cập nhật GPS &amp; thời tiết mỗi 1 phút.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <button type="button" onclick="blRefreshAllWeather()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition flex items-center gap-1.5">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Làm mới tất cả
+              </button>
+              <button type="button" id="blSyncHomeBtn" onclick="blSyncHomeToPhoneLocation()" class="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition flex items-center gap-1.5">
+                <i data-lucide="map-pin" class="w-3.5 h-3.5"></i> Cập nhật vị trí Nhà theo Điện thoại
+              </button>
+            </div>
+          </div>
+          <div id="blHomeSyncMsg" class="hidden text-xs mt-2.5 px-3 py-2 rounded-xl border"></div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <!-- CARD 1: Ở NHÀ (ĐỒNG BỘ LCD) -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5">
+            <div class="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">Ở NHÀ · LCD</span>
+                  <span id="blHomeWxName" class="text-sm font-bold text-white truncate">P. Bình Tiên, Q.6</span>
+                </div>
+                <div id="blHomeWxMeta" class="text-[11px] text-slate-400 mt-1 font-mono">--</div>
+              </div>
+              <button type="button" id="blHomeRefreshBtn" onclick="blLoadHomeWeather(true)" class="shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 transition">Làm mới</button>
+            </div>
+            <div id="blHomeRainBanner" class="hidden px-3 py-2 rounded-xl bg-sky-900/60 border border-sky-400/50 text-sky-100 text-xs font-medium"></div>
+            <div id="blHomeWxCurrent" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+            <div id="blHomeWxHourly" class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center text-xs"><div class="col-span-full text-slate-400">Đang tải...</div></div>
+            <div id="blHomeWxDaily" class="flex flex-col gap-1 text-xs"></div>
+          </div>
+
+          <!-- CARD 2: THEO ĐIỆN THOẠI (DI ĐỘNG) -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5">
+            <div class="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">ĐIỆN THOẠI · TỰ ĐỘNG 1P</span>
+                  <span id="blPhoneWxName" class="text-sm font-bold text-white truncate">Chưa xác định vị trí</span>
+                </div>
+                <div id="blPhoneWxMeta" class="text-[11px] text-slate-400 mt-1 font-mono">Mở tab để định vị GPS &amp; cập nhật mỗi 1 phút</div>
+              </div>
+              <button type="button" id="blPhoneRefreshBtn" onclick="blLoadPhoneWeather(true)" class="shrink-0 px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-xs text-white font-medium transition">Làm mới</button>
+            </div>
+            <div id="blPhoneWxError" class="hidden px-3 py-2 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-200 text-xs"></div>
+            <div id="blPhoneRainBanner" class="hidden px-3 py-2 rounded-xl bg-sky-900/60 border border-sky-400/50 text-sky-100 text-xs font-medium"></div>
+            <div id="blPhoneWxCurrent" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+            <div id="blPhoneWxHourly" class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center text-xs"><div class="col-span-full text-slate-400">Đang chờ định vị GPS điện thoại...</div></div>
+            <div id="blPhoneWxDaily" class="flex flex-col gap-1 text-xs"></div>
+            <div class="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-[11px] text-slate-400">Đang ở nhà mà vị trí LCD bị lệch?</span>
+              <button type="button" onclick="blSyncHomeToPhoneLocation()" class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-xs text-white font-medium transition">Đặt vị trí này làm Nhà (Đồng bộ LCD)</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
   if (typeof lucide !== 'undefined') lucide.createIcons();
   blDomBuilt = true;
+  blRestoreCachedPhoneWeather();
 }
 
 function updateAppSwitcherStyles() {
@@ -594,12 +666,17 @@ async function ensureBedlightGatewayAndConnect() {
   startBedlightRealtime();
   if (!blWxLoaded) {
     blWxLoaded = true;
-    blLoadWeather(false);
+    blLoadHomeWeather(false);
   }
   if (blSubTab === 1) { blLoadOtaTargets(); blLoadHealth(); }
   if (blSubTab === 2) blLoadIrList();
   if (blSubTab === 3) blLoadGifs();
   if (blSubTab === 4) blLoadLogs();
+  if (blSubTab === 6) {
+    blLoadHomeWeather(false);
+    blLoadPhoneWeather(false);
+    blStartPhoneWeatherAuto();
+  }
 }
 
 let blWs = null;
@@ -715,6 +792,7 @@ function startBedlightRealtime() {
 }
 
 function stopBedlightRealtime(stopHeader = false) {
+  blStopPhoneWeatherAuto();
   if (blWsReconnectTimer) {
     clearTimeout(blWsReconnectTimer);
     blWsReconnectTimer = null;
@@ -751,20 +829,36 @@ async function blManualReconnect() {
 
 function blShowTab(idx) {
   blSubTab = idx;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     const pane = blEl('blPane_' + i);
     const btn = blEl('blTabBtn_' + i);
-    if (pane) pane.classList.toggle('hidden', i !== idx);
+    const isAct = i === idx;
+    if (pane) pane.classList.toggle('hidden', !isAct);
     if (btn) {
-      btn.className = i === idx
-        ? 'whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-cyan-600 text-white border-cyan-400'
-        : 'whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white';
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+      btn.className = isAct
+        ? "relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-cyan-600 text-white border-cyan-400 after:content-[''] after:absolute after:inset-x-3 after:bottom-0.5 after:border-b-2 after:border-cyan-200"
+        : 'relative shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-semibold border transition bg-slate-900 text-slate-400 border-slate-800 hover:text-white';
+      if (isAct && typeof btn.scrollIntoView === 'function') {
+        try { btn.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+      }
     }
   }
   if (idx === 1) { blLoadOtaTargets(); blLoadHealth(); }
   if (idx === 2) blLoadIrList();
   if (idx === 3) blLoadGifs();
   if (idx === 4) blLoadLogs();
+  if (idx === 6) {
+    if (!blHomeWxLastAt || (Date.now() - blHomeWxLastAt >= 60000)) {
+      blLoadHomeWeather(false);
+    }
+    if (!blPhoneLastCoords || (Date.now() - blPhoneLastCoords.updatedAt >= BL_PHONE_WX_INTERVAL_MS)) {
+      blLoadPhoneWeather(false);
+    }
+    blStartPhoneWeatherAuto();
+  } else {
+    blStopPhoneWeatherAuto();
+  }
 }
 
 async function blSendFirebaseCmd(payload) {
@@ -811,7 +905,7 @@ async function blPostForm(path, obj) {
     if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, blCoerceIntFields(obj, ['val'])));
     if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'fftDayBr', 'fftEveBr', 'fftNightBr', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec'])));
     if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, blCoerceIntFields(obj, ['s0', 's1', 's2', 's3', 's4'])));
-    if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: String(obj.lat || ''), lon: String(obj.lon || '') });
+    if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: String(obj.lat || ''), lon: String(obj.lon || ''), name: String(obj.name || '') });
     if (path === 'ir/action') {
       const idxNum = (obj.idx !== undefined && obj.idx !== null && obj.idx !== '') ? Number(obj.idx) : undefined;
       const r = await blSendFirebaseCmd({ op: 'ir_action', op2: obj.op, idx: idxNum, hex: obj.hex });
@@ -933,14 +1027,32 @@ function blApplyStatus(d, isOnline = true) {
   blEl('blFftMode').textContent = fftModeTxt;
   const blThemeLabels = ['0: F1', '1: Lửa', '2: Mưa', '3: Sóng', '4: Nyan', '5: Bánh kem', '6: Giờ+TT', '7: Sao băng'];
   blEl('blFftTheme').textContent = blThemeLabels[d.fftTheme] || `Chủ đề ${d.fftTheme}`;
-  const rainBanner = blEl('blRainAlertBanner');
-  if (rainBanner) {
+  if (Date.now() >= blHomeLocOverrideUntilMs && d.lat && d.lon) {
+    const nextHome = {
+      lat: String(d.lat),
+      lon: String(d.lon),
+      name: String(d.locName || blHomeLoc.name || BL_DEFAULT_HOME_LOC.name)
+    };
+    const changed = nextHome.lat !== blHomeLoc.lat || nextHome.lon !== blHomeLoc.lon || nextHome.name !== blHomeLoc.name;
+    blHomeLoc = nextHome;
+    if (changed) {
+      try { localStorage.setItem('ee_bedlight_home_loc', JSON.stringify(blHomeLoc)); } catch (e) {}
+    }
+    if (blEl('blHomeWxName')) blEl('blHomeWxName').textContent = blHomeLoc.name;
+    if (blPhoneLastCoords && blEl('blPhoneWxMeta')) {
+      const distTxt = blFormatDistFromHome(blPhoneLastCoords.lat, blPhoneLastCoords.lon);
+      const tStr = new Date(blPhoneLastCoords.updatedAt).toLocaleTimeString('vi-VN');
+      blEl('blPhoneWxMeta').textContent = `${blPhoneLastCoords.lat.toFixed(4)}, ${blPhoneLastCoords.lon.toFixed(4)} (±${Math.round(blPhoneLastCoords.accuracy || 0)}m) · ${distTxt} · ${tStr}`;
+    }
+  }
+  const homeRainBanner = blEl('blHomeRainBanner');
+  if (homeRainBanner) {
     const rp = Number(d.rainAlertPct || 0);
     if (rp >= 70) {
-      rainBanner.textContent = `Cảnh báo mưa sắp tới (3h tới): xác suất ${rp}% — nhớ mang áo mưa / đóng cửa sổ!`;
-      rainBanner.classList.remove('hidden');
-    } else {
-      rainBanner.classList.add('hidden');
+      homeRainBanner.textContent = `Cảnh báo mưa sắp tới tại nhà (3h tới): xác suất ${rp}% — nhớ mang áo mưa / đóng cửa sổ!`;
+      homeRainBanner.classList.remove('hidden');
+    } else if (!homeRainBanner.dataset.wxSource) {
+      homeRainBanner.classList.add('hidden');
     }
   }
   blEl('blFftTrack').textContent = d.fftTrack || '--';
@@ -1017,6 +1129,7 @@ function blApplyStatus(d, isOnline = true) {
     }
     blEl('blLatIn').value = d.lat;
     blEl('blLonIn').value = d.lon;
+    if (blEl('blLocNameIn')) blEl('blLocNameIn').value = d.locName || BL_DEFAULT_HOME_LOC.name;
     if (d.slots) {
       d.slots.forEach((v, i) => {
         const s = blEl('blSlot' + i);
@@ -1074,55 +1187,427 @@ async function blRefreshStatus(showOfflineBanner = false) {
   }
 }
 
-async function blLoadWeather(force) {
+function blWeatherCodeText(c) {
+  const code = Number(c || 0);
+  if (code === 0) return 'Nắng';
+  if (code <= 3) return 'Có mây';
+  if (code <= 48) return 'Sương mù';
+  if (code <= 57) return 'Mưa nhẹ';
+  if (code <= 67) return 'Có mưa';
+  if (code <= 77) return 'Tuyết';
+  if (code <= 82) return 'Mưa rào';
+  return 'Giông';
+}
+
+function blCalcRainAlertPct(w) {
+  if (!w || !w.valid) return 0;
+  let maxP = Math.max(0, Math.min(100, Number(w.rainProb || 0)));
+  (w.hourly || []).slice(0, 2).forEach((h) => {
+    const p = Math.max(0, Math.min(100, Number(h.rain || 0)));
+    if (p > maxP) maxP = p;
+  });
+  return maxP >= 70 ? Math.round(maxP) : 0;
+}
+
+function blDistanceKm(lat1, lon1, lat2, lon2) {
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLon = (lon2 - lon1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function blFormatDistFromHome(lat, lon) {
+  const hLat = parseFloat(blHomeLoc.lat);
+  const hLon = parseFloat(blHomeLoc.lon);
+  if (!Number.isFinite(hLat) || !Number.isFinite(hLon)) return '';
+  const km = blDistanceKm(lat, lon, hLat, hLon);
+  if (km < 0.25) return `Đang ở gần nhà (~${Math.round(km * 1000)} m)`;
+  if (km < 1) return `Cách nhà ${Math.round(km * 1000)} m`;
+  return `Cách nhà ${km.toFixed(1)} km`;
+}
+
+async function blFetchOpenMeteoWeather(lat, lon) {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,rain,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,weather_code&forecast_hours=16&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=7&timezone=auto`;
+  const res = await blFetchWithTimeout(url, { cache: 'no-store' }, 8000);
+  if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
+  const j = await res.json();
+  const h = j.hourly || {};
+  const d = j.daily || {};
+  const c = j.current || {};
+
+  const hourly = [];
+  for (let idx = 0; idx < 16 && hourly.length < 6; idx += 3) {
+    if (h.time && h.time[idx]) {
+      hourly.push({
+        hour: parseInt(String(h.time[idx]).slice(11, 13), 10) || 0,
+        temp: Math.round(Number(h.temperature_2m?.[idx] ?? 0)),
+        rain: Math.max(0, Math.min(100, Math.round(Number(h.precipitation_probability?.[idx] ?? 0)))),
+        code: Number(h.weather_code?.[idx] ?? 0)
+      });
+    }
+  }
+
+  const daily = (d.time || []).slice(0, 7).map((ds, i) => {
+    const parts = String(ds).split('-').map(Number);
+    const dt = new Date(parts[0] || 2026, (parts[1] || 1) - 1, parts[2] || 1);
+    return {
+      month: parts[1] || 1,
+      day: parts[2] || 1,
+      dow: dt.getDay(),
+      min: Math.round(Number(d.temperature_2m_min?.[i] ?? 0)),
+      max: Math.round(Number(d.temperature_2m_max?.[i] ?? 0)),
+      rain: Math.max(0, Math.min(100, Math.round(Number(d.precipitation_probability_max?.[i] ?? 0)))),
+      code: Number(d.weather_code?.[i] ?? 0)
+    };
+  });
+
+  return {
+    valid: true,
+    temp: Number(c.temperature_2m ?? 0),
+    hum: Math.round(Number(c.relative_humidity_2m ?? 0)),
+    feelsLike: c.apparent_temperature !== undefined ? Number(c.apparent_temperature) : null,
+    windKmh: c.wind_speed_10m !== undefined ? Number(c.wind_speed_10m) : null,
+    rainProb: hourly[0]?.rain ?? 0,
+    rainMm: Number(c.rain ?? 0),
+    weatherCode: Number(c.weather_code ?? 0),
+    lat: String(lat),
+    lon: String(lon),
+    hourly,
+    daily
+  };
+}
+
+async function blReverseGeocode(lat, lon) {
+  const key = `${Number(lat).toFixed(3)},${Number(lon).toFixed(3)}`;
+  if (blGeoNameCache[key]) return blGeoNameCache[key];
+  try {
+    const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=vi`;
+    const res = await blFetchWithTimeout(url, {}, 5000);
+    if (res.ok) {
+      const g = await res.json();
+      const abbr = (s) => String(s || '')
+        .replace(/^Phường\s+/i, 'P. ')
+        .replace(/^Quận\s+/i, 'Q. ')
+        .replace(/^Thành phố\s+/i, 'TP. ')
+        .replace(/^Thị xã\s+/i, 'TX. ')
+        .replace(/^Huyện\s+/i, 'H. ')
+        .trim();
+      const parts = [abbr(g.locality), abbr(g.city || g.principalSubdivision)]
+        .filter((v, i, arr) => v && arr.indexOf(v) === i);
+      if (parts.length) {
+        const label = parts.slice(0, 2).join(', ');
+        blGeoNameCache[key] = label;
+        return label;
+      }
+    }
+  } catch (e) {}
+  return `${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}`;
+}
+
+function blGetPhonePosition(highAccuracyOnly = false) {
+  return new Promise((resolve, reject) => {
+    if (!window.isSecureContext) {
+      return reject(new Error('Trình duyệt yêu cầu mở qua HTTPS (PWA) hoặc localhost để đọc GPS điện thoại.'));
+    }
+    if (!navigator.geolocation) {
+      return reject(new Error('Trình duyệt không hỗ trợ định vị GPS (Geolocation).'));
+    }
+    navigator.geolocation.getCurrentPosition(
+      resolve,
+      (err) => {
+        if (!highAccuracyOnly && (err.code === 2 || err.code === 3)) {
+          navigator.geolocation.getCurrentPosition(
+            resolve,
+            (err2) => reject(new Error(err2.code === 1 ? 'Bạn chưa cấp quyền vị trí (GPS) cho trang web.' : (err2.message || 'Không lấy được vị trí GPS.'))),
+            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+          );
+          return;
+        }
+        if (err.code === 1) {
+          reject(new Error('Bạn chưa cấp quyền vị trí (GPS) cho trang web. Hãy bật quyền Vị trí trong trình duyệt.'));
+        } else {
+          reject(new Error(err.message || 'Không thể xác định vị trí GPS điện thoại.'));
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: highAccuracyOnly ? 0 : 25000 }
+    );
+  });
+}
+
+function blRenderWeatherBranch(prefix, w, opts = {}) {
+  const rainEl = blEl(`bl${prefix}RainBanner`);
+  const curEl = blEl(`bl${prefix}WxCurrent`);
+  const hEl = blEl(`bl${prefix}WxHourly`);
+  const dEl = blEl(`bl${prefix}WxDaily`);
+  if (!hEl || !dEl) return;
+
+  if (!w || !w.valid) {
+    if (rainEl) rainEl.classList.add('hidden');
+    if (curEl) curEl.innerHTML = '';
+    hEl.innerHTML = `<div class="col-span-full text-slate-400">${blEscHtml(opts.emptyText || 'Đang tải dữ liệu thời tiết...')}</div>`;
+    dEl.innerHTML = '';
+    return;
+  }
+
+  if (rainEl) {
+    const rp = blCalcRainAlertPct(w);
+    rainEl.dataset.wxSource = '1';
+    if (rp >= 70) {
+      rainEl.textContent = `${opts.rainPrefix || 'Cảnh báo mưa sắp tới'} (3h tới): xác suất ${rp}% — nhớ mang áo mưa / đóng cửa sổ!`;
+      rainEl.classList.remove('hidden');
+    } else {
+      rainEl.classList.add('hidden');
+    }
+  }
+
+  if (curEl) {
+    const extraLbl = (w.feelsLike !== null && w.feelsLike !== undefined)
+      ? `<div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Cảm giác: <b class="text-white">${Number(w.feelsLike).toFixed(1)}°C</b>${w.windKmh !== null ? ` · Gió ${Math.round(w.windKmh)}km/h` : ''}</div>`
+      : `<div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Mưa hiện tại: <b class="text-sky-300">${Number(w.rainMm || 0).toFixed(1)} mm</b> (${w.rainProb ?? 0}%)</div>`;
+    curEl.innerHTML = `
+      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Nhiệt độ: <b class="text-amber-300">${Number(w.temp || 0).toFixed(1)}°C</b></div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Trạng thái: <b class="text-cyan-300">${blEscHtml(blWeatherCodeText(w.weatherCode))}</b></div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Độ ẩm: <b class="text-white">${w.hum ?? '--'}%</b></div>
+      ${extraLbl}
+    `;
+  }
+
+  hEl.innerHTML = (w.hourly || []).map((h, i) =>
+    `<div class="bg-slate-950/70 border border-slate-800 rounded-lg py-1.5 px-1">
+      <div class="${i ? 'text-slate-400' : 'text-cyan-400 font-semibold'}">${i ? String(h.hour).padStart(2, '0') + 'h' : 'Bây giờ'}</div>
+      <b class="text-sm text-white">${h.temp}°C</b>
+      <div class="text-[11px] ${h.rain >= 30 ? 'text-sky-400' : 'text-slate-500'}">${h.rain}% mưa</div>
+    </div>`
+  ).join('');
+
+  const dows = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+  const ds = w.daily || [];
+  let mn = 99;
+  let mx = -99;
+  ds.forEach((x) => { if (x.min < mn) mn = x.min; if (x.max > mx) mx = x.max; });
+  const sp = Math.max(1, mx - mn);
+
+  dEl.innerHTML = ds.map((x, i) => {
+    const l = Math.round(((x.min - mn) * 100) / sp);
+    const wid = Math.max(8, Math.round(((x.max - x.min) * 100) / sp));
+    const nm = i === 0 ? `H.Nay ${x.day}/${x.month}` : `${dows[x.dow] || '--'} ${x.day}/${x.month}`;
+    const col = i === 0 ? 'text-cyan-400' : (x.dow === 0 ? 'text-amber-400' : 'text-white');
+    return `<div class="grid grid-cols-[80px_58px_36px_28px_1fr_38px] items-center gap-1.5 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2 py-1">
+      <b class="${col}">${blEscHtml(nm)}</b>
+      <span class="text-slate-400">${blEscHtml(blWeatherCodeText(x.code))}</span>
+      <span class="${x.rain >= 40 ? 'text-sky-400' : 'text-slate-500'}">${x.rain}%</span>
+      <span class="text-sky-300 text-right">${x.min}°</span>
+      <div class="h-1.5 bg-slate-800 rounded-full relative overflow-hidden">
+        <div class="absolute top-0 bottom-0 bg-gradient-to-r from-sky-400 to-amber-400 rounded-full" style="left:${l}%;width:${Math.min(100 - l, wid)}%"></div>
+      </div>
+      <b class="text-amber-300 text-right">${x.max}°C</b>
+    </div>`;
+  }).join('');
+}
+
+async function blLoadHomeWeather(force) {
+  const btn = blEl('blHomeRefreshBtn');
+  if (btn) btn.textContent = 'Đang tải...';
   try {
     const mode = getBedlightTransportMode();
     if (force) {
-      await blScr('wx_refresh');
-      if (mode === 'firebase') await new Promise(r => setTimeout(r, 1800));
+      try {
+        await blScr('wx_refresh');
+        if (mode === 'firebase') await new Promise((r) => setTimeout(r, 1800));
+      } catch (e) {}
     }
-    const r = (mode === 'firebase')
-      ? await blFetchWithTimeout(blGetFirebaseBase() + '/weather.json', { cache: 'no-store' }, 6000)
-      : await blFetch('weather');
-    const w = await r.json();
-    if (!blEl('blWxHourly')) return;
+
+    let w = null;
+    let sourceLabel = 'Đồng bộ ESP32 (LCD)';
+    try {
+      const r = (mode === 'firebase')
+        ? await blFetchWithTimeout(blGetFirebaseBase() + '/weather.json', { cache: 'no-store' }, 6000)
+        : await blFetch('weather');
+      if (r.ok) {
+        const espW = await r.json();
+        if (espW && espW.valid) {
+          w = espW;
+          if (Date.now() >= blHomeLocOverrideUntilMs && espW.lat && espW.lon) {
+            blHomeLoc = {
+              lat: String(espW.lat),
+              lon: String(espW.lon),
+              name: String(espW.locName || blHomeLoc.name || BL_DEFAULT_HOME_LOC.name)
+            };
+            try { localStorage.setItem('ee_bedlight_home_loc', JSON.stringify(blHomeLoc)); } catch (e) {}
+          }
+        }
+      }
+    } catch (e) {}
+
     if (!w || !w.valid) {
-      blEl('blWxHourly').innerHTML = '<div class="col-span-6 text-slate-400">Đang tải dữ liệu thời tiết...</div>';
-      blEl('blWxDaily').innerHTML = '';
+      w = await blFetchOpenMeteoWeather(blHomeLoc.lat, blHomeLoc.lon);
+      sourceLabel = 'Open-Meteo trực tiếp (ESP32 ngoại tuyến)';
+    }
+
+    blHomeWxLastAt = Date.now();
+    if (blEl('blHomeWxName')) blEl('blHomeWxName').textContent = blHomeLoc.name || BL_DEFAULT_HOME_LOC.name;
+    if (blEl('blHomeWxMeta')) {
+      blEl('blHomeWxMeta').textContent = `${blHomeLoc.lat}, ${blHomeLoc.lon} · ${sourceLabel} · ${new Date().toLocaleTimeString('vi-VN')}`;
+    }
+    blRenderWeatherBranch('Home', w, { rainPrefix: 'Cảnh báo mưa sắp tới tại nhà' });
+  } catch (e) {
+    if (blEl('blHomeWxMeta')) {
+      blEl('blHomeWxMeta').textContent = `${blHomeLoc.lat}, ${blHomeLoc.lon} · Lỗi tải thời tiết (${e.message || 'Offline'})`;
+    }
+  } finally {
+    if (btn) btn.textContent = 'Làm mới';
+  }
+}
+
+const blLoadWeather = blLoadHomeWeather;
+
+function blRestoreCachedPhoneWeather() {
+  try {
+    const cached = JSON.parse(localStorage.getItem('ee_bedlight_phone_wx_cache') || 'null');
+    if (cached && cached.coords && cached.weather && cached.weather.valid) {
+      blPhoneLastCoords = cached.coords;
+      if (blEl('blPhoneWxName')) blEl('blPhoneWxName').textContent = cached.coords.name || 'Vị trí gần đây';
+      if (blEl('blPhoneWxMeta')) {
+        const distTxt = blFormatDistFromHome(cached.coords.lat, cached.coords.lon);
+        const tStr = new Date(cached.coords.updatedAt).toLocaleTimeString('vi-VN');
+        blEl('blPhoneWxMeta').textContent = `${Number(cached.coords.lat).toFixed(4)}, ${Number(cached.coords.lon).toFixed(4)} (±${Math.round(cached.coords.accuracy || 0)}m) · ${distTxt} · Lưu lúc ${tStr}`;
+      }
+      blRenderWeatherBranch('Phone', cached.weather, { rainPrefix: 'Cảnh báo mưa nơi bạn đang đứng' });
+    }
+  } catch (e) {}
+}
+
+async function blLoadPhoneWeather(manual = false) {
+  if (blPhoneWxBusy || !blEl('blPhoneWxHourly')) return;
+  blPhoneWxBusy = true;
+  const btn = blEl('blPhoneRefreshBtn');
+  const errEl = blEl('blPhoneWxError');
+  if (btn) btn.textContent = manual ? 'Đang định vị...' : 'Đang tải...';
+
+  try {
+    const pos = await blGetPhonePosition(Boolean(manual));
+    const lat = pos.coords.latitude;
+    const lon = pos.coords.longitude;
+    const accuracy = Math.round(pos.coords.accuracy || 0);
+
+    const [w, placeName] = await Promise.all([
+      blFetchOpenMeteoWeather(lat, lon),
+      blReverseGeocode(lat, lon)
+    ]);
+
+    blPhoneLastCoords = { lat, lon, accuracy, name: placeName, updatedAt: Date.now() };
+    try {
+      localStorage.setItem('ee_bedlight_phone_wx_cache', JSON.stringify({ coords: blPhoneLastCoords, weather: w }));
+    } catch (e) {}
+
+    if (errEl) errEl.classList.add('hidden');
+    if (blEl('blPhoneWxName')) blEl('blPhoneWxName').textContent = placeName;
+    if (blEl('blPhoneWxMeta')) {
+      const distTxt = blFormatDistFromHome(lat, lon);
+      const tStr = new Date(blPhoneLastCoords.updatedAt).toLocaleTimeString('vi-VN');
+      blEl('blPhoneWxMeta').textContent = `${lat.toFixed(4)}, ${lon.toFixed(4)} (±${accuracy}m) · ${distTxt} · ${tStr}`;
+    }
+    blRenderWeatherBranch('Phone', w, { rainPrefix: 'Cảnh báo mưa nơi bạn đang đứng' });
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message || 'Không lấy được vị trí điện thoại.';
+      errEl.classList.remove('hidden');
+    }
+  } finally {
+    blPhoneWxBusy = false;
+    if (btn) btn.textContent = 'Làm mới';
+  }
+}
+
+function blStartPhoneWeatherAuto() {
+  blStopPhoneWeatherAuto();
+  blPhoneWxTimer = setInterval(() => {
+    if (!document.hidden && blCurrentApp === 'bedlight' && blSubTab === 6) {
+      blLoadPhoneWeather(false);
+    }
+  }, BL_PHONE_WX_INTERVAL_MS);
+}
+
+function blStopPhoneWeatherAuto() {
+  if (blPhoneWxTimer) {
+    clearInterval(blPhoneWxTimer);
+    blPhoneWxTimer = null;
+  }
+}
+
+function blRefreshAllWeather() {
+  blLoadHomeWeather(true);
+  blLoadPhoneWeather(true);
+}
+
+async function blSyncHomeToPhoneLocation() {
+  const msgEl = blEl('blHomeSyncMsg') || blEl('blLocMsg');
+  const setMsg = (txt, tone = 'info') => {
+    if (!msgEl) return;
+    msgEl.textContent = txt;
+    msgEl.classList.remove('hidden');
+    if (msgEl.id === 'blHomeSyncMsg') {
+      msgEl.className = tone === 'ok'
+        ? 'text-xs mt-2.5 px-3 py-2 rounded-xl border bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+        : (tone === 'err'
+          ? 'text-xs mt-2.5 px-3 py-2 rounded-xl border bg-rose-950/50 border-rose-500/40 text-rose-200'
+          : 'text-xs mt-2.5 px-3 py-2 rounded-xl border bg-cyan-950/50 border-cyan-500/40 text-cyan-200');
+    } else {
+      msgEl.className = `text-xs mt-2 ${tone === 'err' ? 'text-rose-400' : 'text-emerald-400'}`;
+    }
+  };
+
+  try {
+    setMsg('Đang lấy tọa độ GPS chính xác cao từ điện thoại...', 'info');
+    const pos = await blGetPhonePosition(true);
+    const latNum = pos.coords.latitude;
+    const lonNum = pos.coords.longitude;
+    const latStr = latNum.toFixed(5);
+    const lonStr = lonNum.toFixed(5);
+    const accM = Math.round(pos.coords.accuracy || 0);
+    const locName = await blReverseGeocode(latNum, lonNum);
+
+    if (!confirm(`Cập nhật vị trí Ở nhà thành:\n${locName}\nTọa độ: ${latStr}, ${lonStr} (sai số ±${accM} m)\n\nMàn hình LCD Bedlight sẽ hiển thị thời tiết theo vị trí này?`)) {
+      setMsg('Đã hủy cập nhật vị trí Ở nhà.', 'info');
       return;
     }
-    blEl('blWxHourly').innerHTML = (w.hourly || []).map((h, i) =>
-      `<div class="bg-slate-950/70 border border-slate-800 rounded-lg py-1.5 px-1">
-        <div class="${i ? 'text-slate-400' : 'text-cyan-400 font-semibold'}">${i ? String(h.hour).padStart(2, '0') + 'h' : 'Bây giờ'}</div>
-        <b class="text-sm text-white">${h.temp}°C</b>
-        <div class="text-[11px] ${h.rain >= 30 ? 'text-sky-400' : 'text-slate-500'}">${h.rain}% mưa</div>
-      </div>`
-    ).join('');
 
-    const dows = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
-    const ds = w.daily || [];
-    let mn = 99, mx = -99;
-    ds.forEach(x => { if (x.min < mn) mn = x.min; if (x.max > mx) mx = x.max; });
-    const sp = Math.max(1, mx - mn);
-    const wTxt = c => c == 0 ? 'Nắng' : c <= 3 ? 'Có mây' : c <= 48 ? 'Sương' : c <= 57 ? 'Mưa nhẹ' : c <= 82 ? 'Có mưa' : 'Giông';
+    setMsg(`Đang gửi tọa độ Nhà mới (${locName}) lên ESP32 Bedlight...`, 'info');
+    const r = await blPostForm('location', { lat: latStr, lon: lonStr, name: locName });
+    if (r && r.ok === false) throw new Error('ESP32 từ chối cập nhật vị trí');
 
-    blEl('blWxDaily').innerHTML = ds.map((x, i) => {
-      const l = Math.round(((x.min - mn) * 100) / sp);
-      const wid = Math.max(8, Math.round(((x.max - x.min) * 100) / sp));
-      const nm = i === 0 ? `H.Nay ${x.day}/${x.month}` : `${dows[x.dow] || '--'} ${x.day}/${x.month}`;
-      const col = i === 0 ? 'text-cyan-400' : (x.dow === 0 ? 'text-amber-400' : 'text-white');
-      return `<div class="grid grid-cols-[80px_58px_36px_28px_1fr_38px] items-center gap-1.5 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2 py-1">
-        <b class="${col}">${nm}</b>
-        <span class="text-slate-400">${wTxt(x.code)}</span>
-        <span class="${x.rain >= 40 ? 'text-sky-400' : 'text-slate-500'}">${x.rain}%</span>
-        <span class="text-sky-300 text-right">${x.min}°</span>
-        <div class="h-1.5 bg-slate-800 rounded-full relative overflow-hidden">
-          <div class="absolute top-0 bottom-0 bg-gradient-to-r from-sky-400 to-amber-400 rounded-full" style="left:${l}%;width:${Math.min(100 - l, wid)}%"></div>
-        </div>
-        <b class="text-amber-300 text-right">${x.max}°C</b>
-      </div>`;
-    }).join('');
-  } catch (e) {}
+    blHomeLoc = { lat: latStr, lon: lonStr, name: locName };
+    blHomeLocOverrideUntilMs = Date.now() + 8000;
+    try { localStorage.setItem('ee_bedlight_home_loc', JSON.stringify(blHomeLoc)); } catch (e) {}
+
+    if (blEl('blLatIn')) blEl('blLatIn').value = latStr;
+    if (blEl('blLonIn')) blEl('blLonIn').value = lonStr;
+    if (blEl('blLocNameIn')) blEl('blLocNameIn').value = locName;
+    if (blEl('blHomeWxName')) blEl('blHomeWxName').textContent = locName;
+    if (blEl('blHomeWxMeta')) blEl('blHomeWxMeta').textContent = `${latStr}, ${lonStr} · Đang đồng bộ ESP32...`;
+
+    setMsg(`✓ Đã cập nhật vị trí Ở nhà thành ${locName} (${latStr}, ${lonStr}). Đang đồng bộ LCD...`, 'ok');
+
+    try {
+      const previewW = await blFetchOpenMeteoWeather(latStr, lonStr);
+      if (blEl('blHomeWxMeta')) {
+        blEl('blHomeWxMeta').textContent = `${latStr}, ${lonStr} · Xem trước Open-Meteo (chờ ESP32 đồng bộ LCD)`;
+      }
+      blRenderWeatherBranch('Home', previewW, { rainPrefix: 'Cảnh báo mưa sắp tới tại nhà' });
+    } catch (e) {}
+
+    if (blPhoneLastCoords && blEl('blPhoneWxMeta')) {
+      const distTxt = blFormatDistFromHome(blPhoneLastCoords.lat, blPhoneLastCoords.lon);
+      const tStr = new Date(blPhoneLastCoords.updatedAt).toLocaleTimeString('vi-VN');
+      blEl('blPhoneWxMeta').textContent = `${blPhoneLastCoords.lat.toFixed(4)}, ${blPhoneLastCoords.lon.toFixed(4)} (±${Math.round(blPhoneLastCoords.accuracy || 0)}m) · ${distTxt} · ${tStr}`;
+    }
+
+    setTimeout(() => blLoadHomeWeather(false), 2500);
+    setTimeout(() => blLoadHomeWeather(false), 5500);
+  } catch (e) {
+    setMsg(`✕ Không thể cập nhật vị trí Nhà: ${e.message || e}`, 'err');
+  }
 }
 
 async function blSaveSettings(reset) {
@@ -1172,17 +1657,25 @@ async function blSaveSlots() {
 }
 
 function blSetBinhTien() {
-  blEl('blLatIn').value = '10.7492';
-  blEl('blLonIn').value = '106.6425';
+  blEl('blLatIn').value = BL_DEFAULT_HOME_LOC.lat;
+  blEl('blLonIn').value = BL_DEFAULT_HOME_LOC.lon;
+  if (blEl('blLocNameIn')) blEl('blLocNameIn').value = BL_DEFAULT_HOME_LOC.name;
 }
 
 async function blSaveLoc() {
-  const r = await blPostForm('location', {
-    lat: blEl('blLatIn').value.trim(),
-    lon: blEl('blLonIn').value.trim()
-  });
-  blEl('blLocMsg').textContent = r.ok ? 'Đã cập nhật tọa độ và đang tải lại thời tiết!' : 'Lỗi cập nhật tọa độ!';
-  setTimeout(() => blLoadWeather(false), 2000);
+  const lat = blEl('blLatIn').value.trim();
+  const lon = blEl('blLonIn').value.trim();
+  const name = blEl('blLocNameIn') ? blEl('blLocNameIn').value.trim() : '';
+  const r = await blPostForm('location', { lat, lon, name });
+  const ok = !r || r.ok !== false;
+  blEl('blLocMsg').textContent = ok ? 'Đã cập nhật tọa độ Nhà và đang tải lại thời tiết!' : 'Lỗi cập nhật tọa độ!';
+  if (ok) {
+    blHomeLoc = { lat, lon, name: name || blHomeLoc.name || BL_DEFAULT_HOME_LOC.name };
+    blHomeLocOverrideUntilMs = Date.now() + 8000;
+    try { localStorage.setItem('ee_bedlight_home_loc', JSON.stringify(blHomeLoc)); } catch (e) {}
+    if (blEl('blHomeWxName')) blEl('blHomeWxName').textContent = blHomeLoc.name;
+    setTimeout(() => blLoadHomeWeather(false), 2200);
+  }
 }
 
 async function blLoadIrList() {
@@ -2058,6 +2551,16 @@ function startOwnerBedlightOnUnlock() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  if (!window._blVisBound) {
+    window._blVisBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && blCurrentApp === 'bedlight' && blSubTab === 6) {
+        if (!blPhoneLastCoords || (Date.now() - blPhoneLastCoords.updatedAt >= BL_PHONE_WX_INTERVAL_MS)) {
+          blLoadPhoneWeather(false);
+        }
+      }
+    });
+  }
   setTimeout(async () => {
     if (typeof initAuthGate === 'function') {
       if (typeof isOwnerAccount === 'function' && isOwnerAccount()) {
