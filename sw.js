@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ee-bedlight-pwa-v13';
+const CACHE_NAME = 'ee-bedlight-pwa-v14';
 const APP_SHELL = [
   './',
   './index.html',
@@ -14,6 +14,7 @@ const APP_SHELL = [
   './js/projects.js',
   './js/project_blueprints.js',
   './js/projects_sim.js',
+  './js/projects_proteus.js',
   './js/projects_hub.js',
   './js/batch_scan.js',
   './js/achievement74.js',

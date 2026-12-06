@@ -53,9 +53,11 @@ const phDiagState = {
   }
 };
 
-// Active simulation timers / handles
+// Active simulation timers / handles & mode
+let phSimSubMode = 'arch'; // 'arch' | 'ic_bench' | 'proteus'
 let _phSap1Timer = null;
 let _phAnalogRaf = null;
+let _phAnalogWasRunning = false;
 let _phVisibilityBound = false;
 
 function phStopSimLoop() {
@@ -72,12 +74,19 @@ function phStopSimLoop() {
   if (_phAnalogSim) {
     _phAnalogSim.running = false;
   }
+  if (typeof phProteusStopAutoClock === 'function') phProteusStopAutoClock();
 }
 
 if (typeof document !== 'undefined' && !_phVisibilityBound) {
   _phVisibilityBound = true;
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) phStopSimLoop();
+    if (document.hidden) {
+      _phAnalogWasRunning = !!(_phAnalogSim && _phAnalogSim.running);
+      phStopSimLoop();
+    } else if (_phAnalogWasRunning && typeof phSubTab !== 'undefined' && phSubTab === 'sim' && phSimSubMode === 'arch' && typeof phActiveProjectId !== 'undefined' && phActiveProjectId === 'analog_comp') {
+      _phAnalogWasRunning = false;
+      phStartAnalogLoop();
+    }
   });
 }
 
@@ -226,6 +235,10 @@ function phDiagSap1WBus() {
             : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white';
           return `<button type="button" onclick="phDiagToggleWBusSig('${k}')" class="px-2 py-0.5 rounded font-mono text-[11px] border transition ${cls}">${lbl}=${on ? 0 : 1}</button>`;
         }).join('')}
+        <span class="ml-auto flex items-center gap-1 text-[11px]">
+          <span class="text-slate-500">Soi IC:</span>
+          ${['6264', '74LS245', '74LS173', '74LS161'].map(ic => `<button type="button" onclick="phJumpToIc('${ic}')" class="px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 text-violet-300 border border-violet-500/30 font-mono">${ic}</button>`).join('')}
+        </span>
       </div>
 
       <div class="p-2.5 overflow-x-auto">
@@ -303,9 +316,9 @@ function phDiagSap1ModulesAction(action, arg) {
       const chip2New = ((x.reg >> 5) & 0x07) | (bridge << 3);
       x.reg = ((chip2New << 4) | chip1New) & 0xFF;
       x.lastNote = !x.qdPin12
-        ? 'CẢM BẪY! Cắm nhầm chân 11 (~QD đảo) nên bit truyền sang IC #2 bị ĐẢO NGƯỢC!'
+        ? 'CẠM BẪY! Cắm nhầm chân 11 (~QD đảo) nên bit truyền sang IC #2 bị ĐẢO NGƯỢC!'
         : !x.tiedJk
-          ? 'CẢM BẪY! Quên chập J = ~K → S_IN=0 bị kẹt ở mode Hold/Set sai!'
+          ? 'CẠM BẪY! Quên chập J = ~K → S_IN=0 bị kẹt ở mode Hold/Set sai!'
           : `CLK↑ #${x.clkCount}: Dịch phải Q0→Q7 (S_IN=${x.sin}, QD→Chip2=${bridge}).`;
     }
   }
@@ -538,7 +551,10 @@ function phDiagAnalogPatchbay() {
   return `
     <div class="bg-[#090d16] border ${healthWarn ? 'border-rose-500/70' : 'border-slate-800'} rounded-xl overflow-hidden">
       <div class="px-3.5 py-2.5 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs font-bold text-white">Patchbay 8 Breadboard & Nguồn Sao (±12V) Tương tác</span>
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-xs font-bold text-white">Patchbay 8 Breadboard & Nguồn Sao (±12V) Tương tác</span>
+          ${['TL074', 'DG412DJ', 'AD633JN', 'LM311'].map(ic => `<button type="button" onclick="phJumpToIc('${ic}')" class="px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 text-violet-300 border border-violet-500/30 font-mono text-[10px]">Soi ${ic}</button>`).join('')}
+        </div>
         <div class="flex flex-wrap gap-1.5">
           ${presets.map(([id, lbl]) => `
             <button type="button" onclick="phDiagAnalogPatchAction('preset','${id}')" class="px-2 py-1 rounded-lg text-[11px] font-semibold border ${s.preset === id ? 'bg-violet-600 text-white border-violet-400' : 'bg-slate-950 text-slate-300 border-slate-700'}">${lbl}</button>
@@ -580,67 +596,19 @@ function phDiagAnalogModTab(tab) {
   phRefreshDiagram('analog_modules');
 }
 
-function phDiagAnalogModAction(action, arg, val) {
-  const s = phDiagState.analog_modules;
-  if (action === 'int_mode') {
-    s.int.mode = arg;
-    if (arg === 'IC') { s.int.vout = s.int.vic; s.int.tMs = 0; }
-  } else if (action === 'int_cap') s.int.cap = arg;
-  else if (action === 'int_vin') s.int.vin = Number(arg);
-  else if (action === 'int_vic') {
-    s.int.vic = Number(arg);
-    if (s.int.mode === 'IC') s.int.vout = s.int.vic;
-  } else if (action === 'int_step') {
-    const tauMs = s.int.cap === '10nF' ? 0.1 : s.int.cap === '100nF' ? 1.0 : 10.0;
-    const dt = 0.5;
-    if (s.int.mode === 'IC') s.int.vout = s.int.vic;
-    else if (s.int.mode === 'OP') {
-      s.int.tMs += dt;
-      s.int.vout = Math.max(-12.5, Math.min(12.5, s.int.vout - (s.int.vin * dt) / tauMs));
-    }
-  } else if (action === 'lm_vin') {
-    s.lm311.vin = Number(arg);
-    const h = s.lm311.hysteresis ? 0.45 : 0.0;
-    if (s.lm311.vin > s.lm311.vref + h) s.lm311.outHigh = true;
-    else if (s.lm311.vin < s.lm311.vref - h) s.lm311.outHigh = false;
-  } else if (action === 'lm_vref') {
-    s.lm311.vref = Number(arg);
-  } else if (action === 'lm_toggle') {
-    s.lm311[arg] = !s.lm311[arg];
-  } else if (action === 'ad_mode') {
-    s.ad633.mode = arg;
-  } else if (action === 'ad_val') {
-    s.ad633[arg] = Number(val);
-  }
-  phRefreshDiagram('analog_modules');
+function phDiagEvalLm311(l) {
+  const h = l.hysteresis ? 0.45 : 0.0;
+  if (l.vin > l.vref + h) l.outHigh = true;
+  else if (l.vin < l.vref - h) l.outHigh = false;
 }
 
-function phDiagAnalogModules() {
-  const s = phDiagState.analog_modules;
-  const tabs = [
-    ['int', '1. INT 3 Chế độ (DG412DJ)'],
-    ['lm311', '2. LM311 Hysteresis + MUX'],
-    ['ad633', '3. AD633JN Nhân / Chia']
-  ];
-
-  let body = '';
+function phDiagAnalogModSvgHtml(s) {
   if (s.tab === 'int') {
     const x = s.int;
     const swOp = x.mode === 'OP';
     const swIc = x.mode === 'IC';
     const sat = Math.abs(x.vout) >= 11.8;
-    body = `
-      <div class="px-3 py-2 bg-slate-950/80 border-b border-slate-800/80 flex flex-wrap gap-2 items-center text-xs">
-        <div class="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
-          ${['IC', 'OP', 'HOLD'].map(m => `<button type="button" onclick="phDiagAnalogModAction('int_mode','${m}')" class="px-2.5 py-0.5 rounded font-bold ${x.mode === m ? 'bg-violet-500 text-white' : 'text-slate-400'}">${m}</button>`).join('')}
-        </div>
-        <div class="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
-          ${['10nF', '100nF', '1uF'].map(c => `<button type="button" onclick="phDiagAnalogModAction('int_cap','${c}')" class="px-2 py-0.5 rounded font-mono ${x.cap === c ? 'bg-sky-600 text-white' : 'text-slate-400'}">${c}</button>`).join('')}
-        </div>
-        <label class="flex items-center gap-1.5 text-slate-300">V_in: <input type="range" min="-5" max="5" step="0.5" value="${x.vin}" oninput="phDiagAnalogModAction('int_vin',this.value)" class="w-20 accent-sky-500"><span class="font-mono text-sky-300">${x.vin.toFixed(1)}V</span></label>
-        <label class="flex items-center gap-1.5 text-slate-300">V_IC: <input type="range" min="-8" max="8" step="0.5" value="${x.vic}" oninput="phDiagAnalogModAction('int_vic',this.value)" class="w-20 accent-amber-500"><span class="font-mono text-amber-300">${x.vic.toFixed(1)}V</span></label>
-        <button type="button" onclick="phDiagAnalogModAction('int_step')" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold ml-auto">+0.5 ms Tích phân</button>
-      </div>
+    return `
       <div class="p-2.5 overflow-x-auto">
         <svg viewBox="0 0 780 215" class="w-full min-w-[540px] max-w-[780px] h-auto mx-auto select-none">
           <rect x="0" y="0" width="780" height="215" rx="10" fill="#090d16"/>
@@ -648,10 +616,8 @@ function phDiagAnalogModules() {
           <rect x="118" y="102" width="68" height="28" rx="4" fill="#131b2b" stroke="#64748b"/>
           <text x="152" y="120" text-anchor="middle" fill="#cbd5e1" font-size="12" font-family="monospace">10kΩ</text>
           <line x1="186" y1="116" x2="275" y2="116" stroke="${swOp ? '#10b981' : '#334155'}" stroke-width="${swOp ? 3 : 1.5}" class="${swOp ? 'ph-wire-flow' : ''}"/>
-          <!-- SW_OP -->
           <rect x="210" y="88" width="54" height="22" rx="4" fill="${swOp ? '#064e3b' : '#0f172a'}" stroke="${swOp ? '#10b981' : '#475569'}"/>
           <text x="237" y="103" text-anchor="middle" fill="${swOp ? '#6ee7b7' : '#94a3b8'}" font-size="11" font-family="monospace">SW_OP:${swOp ? 'ON' : 'OFF'}</text>
-          <!-- Summing junction & Capacitor -->
           <circle cx="290" cy="116" r="4.5" fill="#38bdf8"/>
           <text x="290" y="152" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">Virtual GND</text>
           <line x1="290" y1="116" x2="290" y2="48" stroke="#38bdf8" stroke-width="2"/>
@@ -659,10 +625,8 @@ function phDiagAnalogModules() {
           <rect x="378" y="34" width="84" height="28" rx="5" fill="#131b2b" stroke="#38bdf8"/>
           <text x="420" y="52" text-anchor="middle" fill="#7dd3fc" font-size="12" font-family="monospace">C=${x.cap}</text>
           <line x1="540" y1="48" x2="540" y2="122" stroke="#38bdf8" stroke-width="2"/>
-          <!-- SW_IC -->
           <rect x="366" y="74" width="108" height="24" rx="5" fill="${swIc ? '#451a03' : '#0f172a'}" stroke="${swIc ? '#f59e0b' : '#475569'}"/>
           <text x="420" y="90" text-anchor="middle" fill="${swIc ? '#fcd34d' : '#94a3b8'}" font-size="11" font-family="monospace">SW_IC:${swIc ? `NẠP ${x.vic}V` : 'NGẮT'}</text>
-          <!-- OpAmp Triangle -->
           <polygon points="345,102 345,172 475,137" fill="#131b2b" stroke="#64748b" stroke-width="2"/>
           <text x="365" y="126" fill="#f8fafc" font-size="14" font-weight="bold">−</text>
           <text x="365" y="156" fill="#f8fafc" font-size="14" font-weight="bold">+</text>
@@ -679,19 +643,13 @@ function phDiagAnalogModules() {
         ${sat ? '⚠️ Chạm ngưỡng bão hòa ±12.5V! Phải giảm độ lợi hoặc chuyển về IC!' : x.mode === 'HOLD' ? 'Chế độ HOLD: cả SW_OP và SW_IC đều hở → tụ C giữ nguyên điện áp vô hạn (chỉ trôi rất chậm).' : `t = ${x.tMs.toFixed(1)} ms | Tích phân đảo dấu: dV_out/dt = -V_in / (10kΩ × ${x.cap}).`}
       </div>
     `;
-  } else if (s.tab === 'lm311') {
+  }
+  if (s.tab === 'lm311') {
     const l = s.lm311;
     const outPin7 = !l.pin1Gnd ? 'ERR (-12V)' : !l.pullup ? 'FLOATING!' : (l.outHigh ? '+5.0 V (HIGH)' : '0.0 V (LOW)');
     const muxV = l.outHigh ? l.chA : l.chB;
     const trap = !l.pullup || !l.pin1Gnd;
-    body = `
-      <div class="px-3 py-2 bg-slate-950/80 border-b border-slate-800/80 flex flex-wrap gap-2 items-center text-xs">
-        <label class="flex items-center gap-1 text-slate-300">V_in: <input type="range" min="-5" max="5" step="0.2" value="${l.vin}" oninput="phDiagAnalogModAction('lm_vin',this.value)" class="w-24 accent-sky-500"><span class="font-mono text-sky-300">${l.vin.toFixed(1)}V</span></label>
-        <label class="flex items-center gap-1 text-slate-300">V_ref: <input type="range" min="-3" max="3" step="0.5" value="${l.vref}" oninput="phDiagAnalogModAction('lm_vref',this.value)" class="w-20 accent-amber-500"><span class="font-mono text-amber-300">${l.vref.toFixed(1)}V</span></label>
-        <button type="button" onclick="phDiagAnalogModAction('lm_toggle','hysteresis')" class="px-2 py-0.5 rounded border ${l.hysteresis ? 'bg-sky-950 text-sky-300 border-sky-500' : 'bg-slate-900 text-slate-400 border-slate-700'}">Hysteresis Rf: ${l.hysteresis ? 'ON (±0.45V)' : 'OFF'}</button>
-        <button type="button" onclick="phDiagAnalogModAction('lm_toggle','pullup')" class="px-2 py-0.5 rounded border ${l.pullup ? 'bg-emerald-950 text-emerald-300 border-emerald-500' : 'bg-rose-950 text-rose-300 border-rose-500'}">${l.pullup ? '✓ Pull-up 4.7kΩ' : '✗ Rút Pull-up!'}</button>
-        <button type="button" onclick="phDiagAnalogModAction('lm_toggle','pin1Gnd')" class="px-2 py-0.5 rounded border ${l.pin1Gnd ? 'bg-emerald-950 text-emerald-300 border-emerald-500' : 'bg-rose-950 text-rose-300 border-rose-500'}">${l.pin1Gnd ? '✓ Pin 1 = GND' : '✗ Pin 1 = -12V!'}</button>
-      </div>
+    return `
       <div class="p-2.5 overflow-x-auto">
         <svg viewBox="0 0 780 190" class="w-full min-w-[540px] max-w-[780px] h-auto mx-auto select-none">
           <rect x="0" y="0" width="780" height="190" rx="10" fill="#090d16"/>
@@ -703,7 +661,6 @@ function phDiagAnalogModules() {
           <line x1="240" y1="92" x2="430" y2="92" stroke="${trap ? '#ef4444' : l.outHigh ? '#10b981' : '#f59e0b'}" stroke-width="3" class="${!trap ? 'ph-wire-flow' : ''}"/>
           <rect x="278" y="64" width="115" height="22" rx="4" fill="#020617" stroke="${trap ? '#ef4444' : '#475569'}"/>
           <text x="335" y="79" text-anchor="middle" fill="${trap ? '#fca5a5' : '#f8fafc'}" font-size="11" font-family="monospace">${outPin7}</text>
-          <!-- DG413 MUX -->
           <rect x="430" y="34" width="205" height="118" rx="10" fill="#131b2b" stroke="#38bdf8" stroke-width="1.8"/>
           <text x="532" y="58" text-anchor="middle" fill="#7dd3fc" font-size="13" font-weight="bold">DG413DJ SPDT MUX</text>
           <text x="452" y="84" fill="${l.outHigh ? '#6ee7b7' : '#64748b'}" font-size="12" font-family="monospace">Ch A (+5V)</text>
@@ -716,56 +673,159 @@ function phDiagAnalogModules() {
         </svg>
       </div>
       <div class="px-3.5 py-2 border-t border-slate-800 bg-slate-900/80 text-xs ${trap ? 'text-rose-300 font-semibold' : 'text-slate-300'}">
-        ${!l.pullup ? 'CẠM BẪY: LM311 là ngõ ra Open-Collector! Không gắn điện trở kéo lên 4.7kΩ lên +5V thì chân 7 sẽ lơ lửng không kích nổi DG413DJ.' : !l.pin1Gnd ? 'CẠM BẪY: Pin 1 của LM311 phải nối GND (0V) để xuất logic 0V/+5V chuẩn CMOS, không nối xuống -12V!' : `So sánh thành công → MUX xuất ${muxV}V (Hysteresis giúp không bị nhiễu chuyển mạch quanh 0V).`}
+        ${!l.pullup ? 'CẠM BẪY: LM311 là ngõ ra Open-Collector! Không gắn điện trở kéo lên 4.7kΩ lên +5V thì chân 7 sẽ lơ lửng không kích nổi DG413DJ.' : !l.pin1Gnd ? 'CẠM BẪY: Pin 1 của LM311 phải nối GND (0V) để xuất logic 0V/+5V chuẩn CMOS, không nối xuống -12V!' : `So sánh thành công → MUX xuất ${muxV}V (Hysteresis giúp không bị nhiễu chuyển mạch quanh ngưỡng V_ref=${l.vref.toFixed(1)}V).`}
+      </div>
+    `;
+  }
+  const d = s.ad633;
+  const isDiv = d.mode === 'div';
+  const divUnsafe = isDiv && d.x > -0.25;
+  const rawW = isDiv ? (divUnsafe ? 12.5 : (-10 * d.z) / d.x) : ((d.x * d.y) / 10.0 + d.z);
+  const w = Math.max(-12.5, Math.min(12.5, rawW));
+  const sat = Math.abs(rawW) >= 12.0;
+  return `
+    <div class="p-2.5 overflow-x-auto">
+      <svg viewBox="0 0 780 185" class="w-full min-w-[540px] max-w-[780px] h-auto mx-auto select-none">
+        <rect x="0" y="0" width="780" height="185" rx="10" fill="#090d16"/>
+        <rect x="240" y="28" width="260" height="128" rx="12" fill="#131b2b" stroke="${divUnsafe || sat ? '#ef4444' : '#10b981'}" stroke-width="2"/>
+        <text x="370" y="56" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="bold">AD633JN (8-Pin DIP)</text>
+        <text x="370" y="82" text-anchor="middle" fill="#94a3b8" font-size="12" font-family="monospace">${isDiv ? 'OpAmp + AD633 Hồi tiếp âm' : 'W = (X1-X2)(Y1-Y2)/10V + Z'}</text>
+        <text x="370" y="106" text-anchor="middle" fill="#cbd5e1" font-size="12" font-family="monospace">SF = 10.0 V chuẩn nội</text>
+        <text x="370" y="132" text-anchor="middle" fill="#64748b" font-size="11" font-family="monospace">X2 = Y2 = GND (nối đất nếu single-ended)</text>
+        <text x="40" y="60" fill="#7dd3fc" font-size="13" font-family="monospace">X1 = ${d.x.toFixed(1)}V</text>
+        <text x="40" y="96" fill="#6ee7b7" font-size="13" font-family="monospace">Y1 = ${d.y.toFixed(1)}V</text>
+        <text x="40" y="132" fill="#fcd34d" font-size="13" font-family="monospace">Z = ${d.z.toFixed(1)}V</text>
+        <line x1="145" y1="55" x2="240" y2="55" stroke="#38bdf8" stroke-width="2.5" class="ph-wire-flow"/>
+        <line x1="145" y1="91" x2="240" y2="91" stroke="#10b981" stroke-width="2.5" class="ph-wire-flow"/>
+        <line x1="145" y1="127" x2="240" y2="127" stroke="#f59e0b" stroke-width="2.5" class="ph-wire-flow"/>
+        <line x1="500" y1="92" x2="575" y2="92" stroke="${divUnsafe || sat ? '#ef4444' : '#10b981'}" stroke-width="3" class="ph-wire-flow"/>
+        <rect x="575" y="56" width="175" height="72" rx="10" fill="${divUnsafe || sat ? '#450a0a' : '#082019'}" stroke="${divUnsafe || sat ? '#ef4444' : '#10b981'}" stroke-width="2"/>
+        <text x="662" y="82" text-anchor="middle" fill="#cbd5e1" font-size="12">Pin 7 (W Out)</text>
+        <text x="662" y="108" text-anchor="middle" fill="${divUnsafe || sat ? '#fca5a5' : '#34d399'}" font-size="17" font-weight="bold" font-family="monospace">${w >= 0 ? '+' : ''}${w.toFixed(2)} V</text>
+      </svg>
+    </div>
+    <div class="px-3.5 py-2 border-t border-slate-800 bg-slate-900/80 text-xs ${divUnsafe || sat ? 'text-rose-300 font-semibold' : 'text-slate-300'}">
+      ${divUnsafe ? 'NGUY HIỂM LATCH-UP: Chế độ Chia đòi hỏi X < -0.25V (mẫu số ÂM tuyệt đối)! Nếu X ≥ 0 sẽ đảo dấu hồi tiếp thành dương → bão hòa cứng ±12.5V!' : sat ? '⚠️ Ngõ ra W vượt ±12V bão hòa Op-Amp!' : `Kết quả AD633 hợp lệ: ${w.toFixed(2)}V (trong dải tuyến tính ±10V).`}
+    </div>
+  `;
+}
+
+function phDiagAnalogModAction(action, arg, val) {
+  const s = phDiagState.analog_modules;
+  let sliderOnly = false;
+  let lblId = '';
+  let lblText = '';
+
+  if (action === 'int_mode') {
+    s.int.mode = arg;
+    if (arg === 'IC') { s.int.vout = s.int.vic; s.int.tMs = 0; }
+  } else if (action === 'int_cap') s.int.cap = arg;
+  else if (action === 'int_vin') {
+    s.int.vin = Number(arg);
+    sliderOnly = true; lblId = 'phDiagVal_int_vin'; lblText = `${s.int.vin.toFixed(1)}V`;
+  } else if (action === 'int_vic') {
+    s.int.vic = Number(arg);
+    if (s.int.mode === 'IC') s.int.vout = s.int.vic;
+    sliderOnly = true; lblId = 'phDiagVal_int_vic'; lblText = `${s.int.vic.toFixed(1)}V`;
+  } else if (action === 'int_step') {
+    const tauMs = s.int.cap === '10nF' ? 0.1 : s.int.cap === '100nF' ? 1.0 : 10.0;
+    const dt = 0.5;
+    if (s.int.mode === 'IC') s.int.vout = s.int.vic;
+    else if (s.int.mode === 'OP') {
+      s.int.tMs += dt;
+      s.int.vout = Math.max(-12.5, Math.min(12.5, s.int.vout - (s.int.vin * dt) / tauMs));
+    }
+  } else if (action === 'lm_vin') {
+    s.lm311.vin = Number(arg);
+    phDiagEvalLm311(s.lm311);
+    sliderOnly = true; lblId = 'phDiagVal_lm_vin'; lblText = `${s.lm311.vin.toFixed(1)}V`;
+  } else if (action === 'lm_vref') {
+    s.lm311.vref = Number(arg);
+    phDiagEvalLm311(s.lm311);
+    sliderOnly = true; lblId = 'phDiagVal_lm_vref'; lblText = `${s.lm311.vref.toFixed(1)}V`;
+  } else if (action === 'lm_toggle') {
+    s.lm311[arg] = !s.lm311[arg];
+    if (arg === 'hysteresis') phDiagEvalLm311(s.lm311);
+  } else if (action === 'ad_mode') {
+    s.ad633.mode = arg;
+  } else if (action === 'ad_val') {
+    s.ad633[arg] = Number(val);
+    sliderOnly = true; lblId = `phDiagVal_ad_${arg}`; lblText = `${s.ad633[arg].toFixed(1)}V`;
+  }
+
+  if (sliderOnly) {
+    const lblEl = document.getElementById(lblId);
+    if (lblEl) lblEl.textContent = lblText;
+    const svgWrap = document.getElementById('phDiagAnalogModSvgWrap');
+    if (svgWrap) {
+      svgWrap.innerHTML = phDiagAnalogModSvgHtml(s);
+      return;
+    }
+  }
+  phRefreshDiagram('analog_modules');
+}
+
+function phDiagAnalogModules() {
+  const s = phDiagState.analog_modules;
+  const tabs = [
+    ['int', '1. INT 3 Chế độ (DG412DJ)'],
+    ['lm311', '2. LM311 Hysteresis + MUX'],
+    ['ad633', '3. AD633JN Nhân / Chia']
+  ];
+
+  let controlsBar = '';
+  if (s.tab === 'int') {
+    const x = s.int;
+    controlsBar = `
+      <div class="px-3 py-2 bg-slate-950/80 border-b border-slate-800/80 flex flex-wrap gap-2 items-center text-xs">
+        <div class="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+          ${['IC', 'OP', 'HOLD'].map(m => `<button type="button" onclick="phDiagAnalogModAction('int_mode','${m}')" class="px-2.5 py-0.5 rounded font-bold ${x.mode === m ? 'bg-violet-500 text-white' : 'text-slate-400'}">${m}</button>`).join('')}
+        </div>
+        <div class="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+          ${['10nF', '100nF', '1uF'].map(c => `<button type="button" onclick="phDiagAnalogModAction('int_cap','${c}')" class="px-2 py-0.5 rounded font-mono ${x.cap === c ? 'bg-sky-600 text-white' : 'text-slate-400'}">${c}</button>`).join('')}
+        </div>
+        <label class="flex items-center gap-1.5 text-slate-300">V_in: <input type="range" min="-5" max="5" step="0.5" value="${x.vin}" oninput="phDiagAnalogModAction('int_vin',this.value)" class="w-20 accent-sky-500"><span id="phDiagVal_int_vin" class="font-mono text-sky-300 w-10">${x.vin.toFixed(1)}V</span></label>
+        <label class="flex items-center gap-1.5 text-slate-300">V_IC: <input type="range" min="-8" max="8" step="0.5" value="${x.vic}" oninput="phDiagAnalogModAction('int_vic',this.value)" class="w-20 accent-amber-500"><span id="phDiagVal_int_vic" class="font-mono text-amber-300 w-10">${x.vic.toFixed(1)}V</span></label>
+        <button type="button" onclick="phDiagAnalogModAction('int_step')" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold ml-auto">+0.5 ms Tích phân</button>
+      </div>
+    `;
+  } else if (s.tab === 'lm311') {
+    const l = s.lm311;
+    controlsBar = `
+      <div class="px-3 py-2 bg-slate-950/80 border-b border-slate-800/80 flex flex-wrap gap-2 items-center text-xs">
+        <label class="flex items-center gap-1 text-slate-300">V_in: <input type="range" min="-5" max="5" step="0.2" value="${l.vin}" oninput="phDiagAnalogModAction('lm_vin',this.value)" class="w-24 accent-sky-500"><span id="phDiagVal_lm_vin" class="font-mono text-sky-300 w-10">${l.vin.toFixed(1)}V</span></label>
+        <label class="flex items-center gap-1 text-slate-300">V_ref: <input type="range" min="-3" max="3" step="0.5" value="${l.vref}" oninput="phDiagAnalogModAction('lm_vref',this.value)" class="w-20 accent-amber-500"><span id="phDiagVal_lm_vref" class="font-mono text-amber-300 w-10">${l.vref.toFixed(1)}V</span></label>
+        <button type="button" onclick="phDiagAnalogModAction('lm_toggle','hysteresis')" class="px-2 py-0.5 rounded border ${l.hysteresis ? 'bg-sky-950 text-sky-300 border-sky-500' : 'bg-slate-900 text-slate-400 border-slate-700'}">Hysteresis Rf: ${l.hysteresis ? 'ON (±0.45V)' : 'OFF'}</button>
+        <button type="button" onclick="phDiagAnalogModAction('lm_toggle','pullup')" class="px-2 py-0.5 rounded border ${l.pullup ? 'bg-emerald-950 text-emerald-300 border-emerald-500' : 'bg-rose-950 text-rose-300 border-rose-500'}">${l.pullup ? '✓ Pull-up 4.7kΩ' : '✗ Rút Pull-up!'}</button>
+        <button type="button" onclick="phDiagAnalogModAction('lm_toggle','pin1Gnd')" class="px-2 py-0.5 rounded border ${l.pin1Gnd ? 'bg-emerald-950 text-emerald-300 border-emerald-500' : 'bg-rose-950 text-rose-300 border-rose-500'}">${l.pin1Gnd ? '✓ Pin 1 = GND' : '✗ Pin 1 = -12V!'}</button>
       </div>
     `;
   } else {
     const d = s.ad633;
     const isDiv = d.mode === 'div';
-    const divUnsafe = isDiv && d.x > -0.25;
-    const rawW = isDiv ? (divUnsafe ? 12.5 : (-10 * d.z) / d.x) : ((d.x * d.y) / 10.0 + d.z);
-    const w = Math.max(-12.5, Math.min(12.5, rawW));
-    const sat = Math.abs(rawW) >= 12.0;
-    body = `
+    controlsBar = `
       <div class="px-3 py-2 bg-slate-950/80 border-b border-slate-800/80 flex flex-wrap gap-2 items-center text-xs">
         <div class="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
           <button type="button" onclick="phDiagAnalogModAction('ad_mode','mul')" class="px-2.5 py-0.5 rounded font-bold ${!isDiv ? 'bg-sky-600 text-white' : 'text-slate-400'}">Nhân: (X·Y)/10 + Z</button>
           <button type="button" onclick="phDiagAnalogModAction('ad_mode','div')" class="px-2.5 py-0.5 rounded font-bold ${isDiv ? 'bg-rose-600 text-white' : 'text-slate-400'}">Chia (Hồi tiếp âm): -10Z / X</button>
         </div>
-        <label class="flex items-center gap-1 text-slate-300">X: <input type="range" min="-10" max="10" step="0.5" value="${d.x}" oninput="phDiagAnalogModAction('ad_val','x',this.value)" class="w-20 accent-sky-500"><span class="font-mono text-sky-300">${d.x.toFixed(1)}V</span></label>
-        <label class="flex items-center gap-1 text-slate-300">Y: <input type="range" min="-10" max="10" step="0.5" value="${d.y}" oninput="phDiagAnalogModAction('ad_val','y',this.value)" class="w-20 accent-emerald-500"><span class="font-mono text-emerald-300">${d.y.toFixed(1)}V</span></label>
-        <label class="flex items-center gap-1 text-slate-300">Z: <input type="range" min="-10" max="10" step="0.5" value="${d.z}" oninput="phDiagAnalogModAction('ad_val','z',this.value)" class="w-20 accent-amber-500"><span class="font-mono text-amber-300">${d.z.toFixed(1)}V</span></label>
-      </div>
-      <div class="p-2.5 overflow-x-auto">
-        <svg viewBox="0 0 780 185" class="w-full min-w-[540px] max-w-[780px] h-auto mx-auto select-none">
-          <rect x="0" y="0" width="780" height="185" rx="10" fill="#090d16"/>
-          <rect x="240" y="28" width="260" height="128" rx="12" fill="#131b2b" stroke="${divUnsafe || sat ? '#ef4444' : '#10b981'}" stroke-width="2"/>
-          <text x="370" y="56" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="bold">AD633JN (8-Pin DIP)</text>
-          <text x="370" y="82" text-anchor="middle" fill="#94a3b8" font-size="12" font-family="monospace">${isDiv ? 'OpAmp + AD633 Hồi tiếp âm' : 'W = (X1-X2)(Y1-Y2)/10V + Z'}</text>
-          <text x="370" y="106" text-anchor="middle" fill="#cbd5e1" font-size="12" font-family="monospace">SF = 10.0 V chuẩn nội</text>
-          <text x="370" y="132" text-anchor="middle" fill="#64748b" font-size="11" font-family="monospace">X2 = Y2 = GND (nối đất nếu single-ended)</text>
-          <text x="40" y="60" fill="#7dd3fc" font-size="13" font-family="monospace">X1 = ${d.x.toFixed(1)}V</text>
-          <text x="40" y="96" fill="#6ee7b7" font-size="13" font-family="monospace">Y1 = ${d.y.toFixed(1)}V</text>
-          <text x="40" y="132" fill="#fcd34d" font-size="13" font-family="monospace">Z = ${d.z.toFixed(1)}V</text>
-          <line x1="145" y1="55" x2="240" y2="55" stroke="#38bdf8" stroke-width="2.5" class="ph-wire-flow"/>
-          <line x1="145" y1="91" x2="240" y2="91" stroke="#10b981" stroke-width="2.5" class="ph-wire-flow"/>
-          <line x1="145" y1="127" x2="240" y2="127" stroke="#f59e0b" stroke-width="2.5" class="ph-wire-flow"/>
-          <line x1="500" y1="92" x2="575" y2="92" stroke="${divUnsafe || sat ? '#ef4444' : '#10b981'}" stroke-width="3" class="ph-wire-flow"/>
-          <rect x="575" y="56" width="175" height="72" rx="10" fill="${divUnsafe || sat ? '#450a0a' : '#082019'}" stroke="${divUnsafe || sat ? '#ef4444' : '#10b981'}" stroke-width="2"/>
-          <text x="662" y="82" text-anchor="middle" fill="#cbd5e1" font-size="12">Pin 7 (W Out)</text>
-          <text x="662" y="108" text-anchor="middle" fill="${divUnsafe || sat ? '#fca5a5' : '#34d399'}" font-size="17" font-weight="bold" font-family="monospace">${w >= 0 ? '+' : ''}${w.toFixed(2)} V</text>
-        </svg>
-      </div>
-      <div class="px-3.5 py-2 border-t border-slate-800 bg-slate-900/80 text-xs ${divUnsafe || sat ? 'text-rose-300 font-semibold' : 'text-slate-300'}">
-        ${divUnsafe ? 'NGUY HIỂM LATCH-UP: Chế độ Chia đòi hỏi X < -0.25V (mẫu số ÂM tuyệt đối)! Nếu X ≥ 0 sẽ đảo dấu hồi tiếp thành dương → bão hòa cứng ±12.5V!' : sat ? '⚠️ Ngõ ra W vượt ±12V bão hòa Op-Amp!' : `Kết quả AD633 hợp lệ: ${w.toFixed(2)}V (trong dải tuyến tính ±10V).`}
+        <label class="flex items-center gap-1 text-slate-300">X: <input type="range" min="-10" max="10" step="0.5" value="${d.x}" oninput="phDiagAnalogModAction('ad_val','x',this.value)" class="w-20 accent-sky-500"><span id="phDiagVal_ad_x" class="font-mono text-sky-300 w-10">${d.x.toFixed(1)}V</span></label>
+        <label class="flex items-center gap-1 text-slate-300">Y: <input type="range" min="-10" max="10" step="0.5" value="${d.y}" oninput="phDiagAnalogModAction('ad_val','y',this.value)" class="w-20 accent-emerald-500"><span id="phDiagVal_ad_y" class="font-mono text-emerald-300 w-10">${d.y.toFixed(1)}V</span></label>
+        <label class="flex items-center gap-1 text-slate-300">Z: <input type="range" min="-10" max="10" step="0.5" value="${d.z}" oninput="phDiagAnalogModAction('ad_val','z',this.value)" class="w-20 accent-amber-500"><span id="phDiagVal_ad_z" class="font-mono text-amber-300 w-10">${d.z.toFixed(1)}V</span></label>
       </div>
     `;
   }
 
+  const body = `${controlsBar}<div id="phDiagAnalogModSvgWrap">${phDiagAnalogModSvgHtml(s)}</div>`;
+  const icJump = s.tab === 'int' ? 'DG412DJ' : s.tab === 'lm311' ? 'LM311' : 'AD633JN';
+
   return `
     <div class="bg-[#090d16] border border-slate-800 rounded-xl overflow-hidden">
       <div class="px-3.5 py-2.5 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs font-bold text-white">Mô phỏng Sơ đồ 4 Module Cốt Lõi (Analog Hardware)</span>
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-xs font-bold text-white">Mô phỏng Sơ đồ 4 Module Cốt Lõi (Analog Hardware)</span>
+          <button type="button" onclick="phJumpToIc('${icJump}')" class="px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 text-violet-300 border border-violet-500/30 font-mono text-[10px]">Soi chân ${icJump}</button>
+        </div>
         <div class="flex flex-wrap gap-1.5">
           ${tabs.map(([id, lbl]) => `
             <button type="button" onclick="phDiagAnalogModTab('${id}')"
@@ -1042,20 +1102,31 @@ function phSap1UiAction(action, a1, a2) {
       _phSap1Timer = setInterval(() => {
         if (!_phSap1Sim.autoRun || _phSap1Sim.halted || _phSap1Sim.mode !== 'RUN') {
           phStopSimLoop();
-          phSap1RefreshDom();
+          phSap1RefreshDom(true);
           return;
         }
         phSap1StepTState(_phSap1Sim);
-        phSap1RefreshDom();
+        phSap1RefreshDom(true);
       }, ms);
     }
   } else if (action === 'setHz') {
     s.hz = Number(a1);
-    if (s.autoRun) {
-      phStopSimLoop();
-      phSap1UiAction('toggleAuto');
-      return;
+    const lbl = document.getElementById('phSap1HzVal');
+    if (lbl) lbl.textContent = `${s.hz} Hz`;
+    if (s.autoRun && _phSap1Timer !== null) {
+      clearInterval(_phSap1Timer);
+      const ms = Math.max(40, Math.round(1000 / Math.max(1, s.hz)));
+      _phSap1Timer = setInterval(() => {
+        if (!_phSap1Sim.autoRun || _phSap1Sim.halted || _phSap1Sim.mode !== 'RUN') {
+          phStopSimLoop();
+          phSap1RefreshDom(true);
+          return;
+        }
+        phSap1StepTState(_phSap1Sim);
+        phSap1RefreshDom(true);
+      }, ms);
     }
+    return;
   } else if (action === 'setMode') {
     s.mode = a1;
     if (a1 === 'PROG') phStopSimLoop();
@@ -1068,71 +1139,104 @@ function phSap1UiAction(action, a1, a2) {
         s.lastLog = `PROG=0: Đã nạp tay SRAM[${idx}] = 0x${phHex2(s.ram[idx])} (${phSap1FormatWord(s.ram[idx])}).`;
       }
     }
+  } else if (action === 'assemble') {
+    if (s.mode === 'PROG') {
+      const addrEl = document.getElementById('phAsmAddr');
+      const opEl = document.getElementById('phAsmOp');
+      const argEl = document.getElementById('phAsmArg');
+      const addr = Math.max(0, Math.min(15, Number(addrEl?.value) || 0));
+      const opVal = opEl?.value || '0';
+      const argVal = Number(argEl?.value) || 0;
+      const byteVal = opVal === 'DATA' ? (argVal & 0xFF) : (((parseInt(opVal, 16) & 0x0F) << 4) | (argVal & 0x0F));
+      s.ram[addr] = byteVal;
+      s.lastLog = `Mini-Assembler: Nạp SRAM[${addr}] = 0x${phHex2(byteVal)} (${opVal === 'DATA' ? `DATA ${byteVal}` : phSap1FormatWord(byteVal)}).`;
+    }
   } else if (action === 'bench') {
     if (a1 === 'a') s.benchA = Math.max(0, Math.min(255, Number(a2) || 0));
     else if (a1 === 'b') s.benchB = Math.max(0, Math.min(255, Number(a2) || 0));
     else s[a1] = s[a1] ? 0 : 1;
   }
-  phSap1RefreshDom();
+  phSap1RefreshDom(false);
 }
 
-function phSap1RefreshDom() {
+function phSap1RefreshDom(bodyOnly) {
+  const ramGrid = document.querySelector('[data-ph-scroll-id="sap1RamGrid"]');
+  const prevRamTop = ramGrid ? ramGrid.scrollTop : 0;
+
+  if (bodyOnly) {
+    const bodyEl = document.getElementById('phSap1LiveBody');
+    const autoBtn = document.getElementById('phSap1AutoBtn');
+    if (autoBtn) {
+      autoBtn.className = `px-3 py-1.5 rounded-lg ${_phSap1Sim.autoRun ? 'bg-rose-600 hover:bg-rose-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'} text-xs font-bold`;
+      autoBtn.textContent = _phSap1Sim.autoRun ? '⏸ Dừng Auto' : '▶ Auto Run';
+    }
+    if (bodyEl) {
+      bodyEl.innerHTML = phRenderSap1LiveBodyHtml();
+      const newRam = document.querySelector('[data-ph-scroll-id="sap1RamGrid"]');
+      if (newRam) newRam.scrollTop = prevRamTop;
+      return;
+    }
+  }
+
   const mount = document.getElementById('phSimRootMount');
   if (!mount) return;
   mount.innerHTML = phRenderSap1SimInner();
+  const newRam = document.querySelector('[data-ph-scroll-id="sap1RamGrid"]');
+  if (newRam) newRam.scrollTop = prevRamTop;
   if (typeof lucide !== 'undefined') lucide.createIcons();
 }
 
-function phRenderSap1SimInner() {
+function phRenderSap1LiveWBusSvg(s) {
+  const has = (sig) => s.activeSigs.includes(sig);
+  const wOn = s.wbus !== null;
+  const nodes = [
+    { x: 14, y: 12, w: 128, h: 32, t: `PC: ${phHex2(s.pc).slice(1)}h`, out: has('~CO'), inn: has('~JMP') },
+    { x: 14, y: 52, w: 128, h: 32, t: `MAR: ${s.mar}`, out: false, inn: has('~MI') },
+    { x: 14, y: 92, w: 128, h: 32, t: `RAM[${s.mar}]=${phHex2(s.ram[s.mar & 0xF])}`, out: has('~RO'), inn: has('~RI') },
+    { x: 14, y: 132, w: 128, h: 32, t: `IR: ${phSap1FormatWord(s.ir)}`, out: has('~IO'), inn: has('~II') },
+    { x: 258, y: 12, w: 128, h: 32, t: `REG A: ${s.a}`, out: has('~AO'), inn: has('~AI') },
+    { x: 258, y: 52, w: 128, h: 32, t: `ALU (C=${s.flagC} Z=${s.flagZ})`, out: has('~EO'), inn: has('~FI') },
+    { x: 258, y: 92, w: 128, h: 32, t: `REG B: ${s.b}`, out: false, inn: has('~BI') },
+    { x: 258, y: 132, w: 128, h: 32, t: `OUT: ${s.out}`, out: false, inn: has('~OI') }
+  ];
+  return `
+    <svg viewBox="0 0 400 176" class="w-full h-auto bg-[#090d16] rounded-xl border border-slate-800 select-none">
+      <rect x="184" y="10" width="32" height="156" rx="6" fill="${wOn ? '#052e16' : '#0f172a'}" stroke="${wOn ? '#10b981' : '#334155'}" stroke-width="${wOn ? 2 : 1.2}"/>
+      <text x="200" y="88" text-anchor="middle" fill="${wOn ? '#6ee7b7' : '#64748b'}" font-size="10" font-family="monospace" font-weight="bold" transform="rotate(-90 200 88)">${wOn ? `W-BUS 0x${phHex2(s.wbus)}` : 'W-BUS Hi-Z'}</text>
+      ${nodes.map(n => {
+        const isLeft = n.x < 180;
+        const x1 = isLeft ? n.x + n.w : n.x;
+        const x2 = isLeft ? 184 : 216;
+        const yMid = n.y + n.h / 2;
+        const col = n.out ? '#10b981' : n.inn ? '#38bdf8' : '#334155';
+        return `
+          <line x1="${x1}" y1="${yMid}" x2="${x2}" y2="${yMid}" stroke="${col}" stroke-width="${n.out || n.inn ? 2.6 : 1.2}" class="${n.out || n.inn ? 'ph-wire-flow' : ''}"/>
+          <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6" fill="${n.out ? '#082019' : n.inn ? '#091b2e' : '#131b2b'}" stroke="${col}" stroke-width="${n.out || n.inn ? 1.8 : 1}"/>
+          <text x="${n.x + 8}" y="${n.y + 20}" fill="${n.out ? '#6ee7b7' : n.inn ? '#7dd3fc' : '#cbd5e1'}" font-size="11" font-family="monospace" font-weight="${n.out || n.inn ? 'bold' : 'normal'}">${phSimEsc(n.t)}</text>
+        `;
+      }).join('')}
+    </svg>
+  `;
+}
+
+function phRenderSap1LiveBodyHtml() {
   const s = _phSap1Sim;
   const benchRes = phSap1EvalAlu(s.benchA, s.benchB, s.benchOp1, s.benchOp0, s.benchSu, s.benchS1, s.benchS0, s.benchShld);
   const sigBadge = (sig) => s.activeSigs.includes(sig);
 
   return `
     <div class="flex flex-col gap-4">
-      <!-- Top Control Deck -->
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 class="font-bold text-base text-white flex items-center gap-2">
-              <i data-lucide="cpu" class="w-5 h-5 text-sky-400"></i>
-              <span>Giả lập Kiến trúc CPU SAP-1 Custom (8-bit TTL + SRAM 6264)</span>
-            </h3>
-            <p class="text-xs text-slate-400 mt-0.5">Kiểm tra Fetch–Decode–Execute, thanh ghi, cờ Carry/Zero & bảng lệnh trước khi cắm dây breadboard.</p>
-          </div>
-          <div class="flex flex-wrap gap-1.5">
-            ${Object.entries(PH_SAP1_PRESETS).map(([k, p]) => `
-              <button type="button" onclick="phSap1LoadPreset('${k}')" class="px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${s.presetKey === k ? 'bg-sky-600 text-white border-sky-400' : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'}">${phSimEsc(p.title.split(':')[0])}: ${phSimEsc(p.title.split(':')[1] || '')}</button>
-            `).join('')}
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
-          <div class="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5">
-            <button type="button" onclick="phSap1UiAction('setMode','PROG')" class="px-2.5 py-1 rounded text-xs font-bold ${s.mode === 'PROG' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'}">PROG = 0 (Nạp RAM)</button>
-            <button type="button" onclick="phSap1UiAction('setMode','RUN')" class="px-2.5 py-1 rounded text-xs font-bold ${s.mode === 'RUN' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}">RUN = 1 (Chạy CPU)</button>
-          </div>
-          <button type="button" onclick="phSap1UiAction('stepT')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 text-xs font-semibold">Step 1 T-State</button>
-          <button type="button" onclick="phSap1UiAction('stepI')" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold">Step 1 Lệnh</button>
-          <button type="button" onclick="phSap1UiAction('toggleAuto')" class="px-3 py-1.5 rounded-lg ${s.autoRun ? 'bg-rose-600 hover:bg-rose-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'} text-xs font-bold">${s.autoRun ? '⏸ Dừng Auto' : '▶ Auto Run'}</button>
-          <button type="button" onclick="phSap1Reset(true)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs">Reset PC/Reg</button>
-          <label class="flex items-center gap-1.5 text-xs text-slate-300 ml-auto">Clock:
-            <input type="range" min="1" max="20" value="${s.hz}" oninput="phSap1UiAction('setHz',this.value)" class="w-20 accent-emerald-500">
-            <span class="font-mono text-emerald-300 w-10">${s.hz} Hz</span>
-          </label>
-        </div>
-
-        <div class="px-3 py-2 rounded-xl bg-slate-950 border ${s.halted ? 'border-amber-500/50 text-amber-300' : 'border-slate-800 text-sky-300'} text-xs font-mono flex flex-wrap justify-between gap-2">
-          <span>${phSimEsc(s.lastLog)}</span>
-          <span class="text-slate-400">Chu kỳ CLK: ${s.cycles} • T-State kế: T${s.tState}</span>
-        </div>
+      <div class="px-3 py-2 rounded-xl bg-slate-950 border ${s.halted ? 'border-amber-500/50 text-amber-300' : 'border-slate-800 text-sky-300'} text-xs font-mono flex flex-wrap justify-between gap-2">
+        <span>${phSimEsc(s.lastLog)}</span>
+        <span class="text-slate-400">Chu kỳ CLK: ${s.cycles} • T-State kế: T${s.tState}</span>
       </div>
 
-      <!-- Registers + Output + W-Bus + SRAM Grid -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <!-- Left 7 cols: Registers & Live Control Signals -->
+        <!-- Left 7 cols: Live W-Bus + Registers + Output + ALU Bench -->
         <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          ${phRenderSap1LiveWBusSvg(s)}
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
             ${[
               ['Program Counter (PC)', `0x${phHex2(s.pc).slice(1)} (${s.pc})`, phBin4(s.pc), 'border-sky-500/30 text-sky-300'],
               ['MAR (74LS173+157)', `Addr ${s.mar}`, phBin4(s.mar), 'border-slate-700 text-slate-200'],
@@ -1141,15 +1245,14 @@ function phRenderSap1SimInner() {
               ['Reg B (Operand)', `${s.b} (0x${phHex2(s.b)})`, phBin8(s.b), 'border-slate-700 text-slate-200'],
               ['W-Bus (D0–D7)', s.wbus === null ? 'Hi-Z' : `${s.wbus} (0x${phHex2(s.wbus)})`, s.wbus === null ? '---- ----' : phBin8(s.wbus), s.wbus !== null ? 'border-emerald-400 bg-emerald-950/30 text-emerald-300' : 'border-slate-800 text-slate-400']
             ].map(([lbl, main, sub, cls]) => `
-              <div class="bg-slate-950/90 border rounded-xl p-2.5 ${cls}">
-                <div class="text-[11px] text-slate-400">${lbl}</div>
-                <div class="font-mono font-bold text-sm mt-0.5">${main}</div>
-                <div class="font-mono text-[11px] opacity-80">${sub}</div>
+              <div class="bg-slate-950/90 border rounded-xl p-2 ${cls}">
+                <div class="text-[10px] text-slate-400">${lbl}</div>
+                <div class="font-mono font-bold text-xs mt-0.5">${main}</div>
+                <div class="font-mono text-[10px] opacity-80">${sub}</div>
               </div>
             `).join('')}
           </div>
 
-          <!-- Big 7-Seg / LED Output & Flags + Control Word -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="bg-slate-950 border border-emerald-500/35 rounded-xl p-3 flex items-center justify-between">
               <div>
@@ -1174,10 +1277,9 @@ function phRenderSap1SimInner() {
             </div>
           </div>
 
-          <!-- Standalone ALU 3-Branch Workbench -->
           <div class="bg-slate-950/90 border border-violet-500/30 rounded-xl p-3 flex flex-col gap-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-bold text-violet-300">ALU 3-Branch Standalone Bench (Test cộng/trừ/logic/dịch bit)</span>
+              <span class="text-xs font-bold text-violet-300">ALU 3-Branch Standalone Bench</span>
               <span class="font-mono text-xs text-emerald-300 font-bold">${benchRes.hiZ ? 'Hi-Z' : `ALU_OUT = ${benchRes.result} (0x${phHex2(benchRes.result)})`} • C=${benchRes.carry} Z=${benchRes.zero}</span>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -1187,23 +1289,37 @@ function phRenderSap1SimInner() {
                 <button type="button" onclick="phSap1UiAction('bench','${k}')" class="px-2 py-0.5 rounded font-mono border ${s[k] ? 'bg-violet-600 text-white border-violet-400' : 'bg-slate-900 text-slate-300 border-slate-700'}">${lbl}=${s[k]}</button>
               `).join('')}
             </div>
-            <div class="text-[11px] text-slate-400">Nhánh đang mở: <b class="text-sky-300">${phSimEsc(benchRes.branch)}</b></div>
+            <div class="text-[11px] text-slate-400">Nhánh đang mở: <b class="text-sky-300">${phSimEsc(benchRes.branch)}</b> • Mẹo: 74LS195 phần cứng dịch phải (Q0→Q7); để chạy lệnh SHL thì cắm ngược dây A7→QA.</div>
           </div>
         </div>
 
-        <!-- Right 5 cols: Editable SRAM 6264 16-Byte Grid -->
+        <!-- Right 5 cols: Mini-Assembler + Editable SRAM 6264 -->
         <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-2.5">
           <div class="flex items-center justify-between">
             <span class="font-bold text-sm text-white">SRAM 6264 (16 Byte SAP-1)</span>
-            <span class="text-[11px] ${s.mode === 'PROG' ? 'text-amber-300 font-semibold' : 'text-slate-400'}">${s.mode === 'PROG' ? 'Đang mở sửa Hex (PROG=0)' : 'Chuyển PROG=0 để sửa ô nhớ'}</span>
+            <span class="text-[11px] ${s.mode === 'PROG' ? 'text-amber-300 font-semibold' : 'text-slate-400'}">${s.mode === 'PROG' ? 'Đang mở nạp (PROG=0)' : 'Chuyển PROG=0 để sửa'}</span>
           </div>
-          <div class="grid grid-cols-2 gap-1.5 max-h-[360px] overflow-y-auto pr-1" data-ph-scroll-id="sap1RamGrid">
+          ${s.mode === 'PROG' ? `
+            <div class="bg-amber-950/25 border border-amber-500/35 rounded-xl p-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="text-[11px] font-bold text-amber-300 w-full">Mini-Assembler nạp nhanh vào 6264:</span>
+              <select id="phAsmAddr" class="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-white font-mono">
+                ${Array.from({ length: 16 }, (_, i) => `<option value="${i}">Ô ${i} (${phHex2(i).slice(1)}h)</option>`).join('')}
+              </select>
+              <select id="phAsmOp" class="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-sky-300 font-mono">
+                ${PH_SAP1_OPCODES.map(o => `<option value="${o.code.toString(16)}">${o.mnem} (${o.code.toString(16).toUpperCase()}h)</option>`).join('')}
+                <option value="DATA">DATA (0–255)</option>
+              </select>
+              <input id="phAsmArg" type="number" min="0" max="255" value="14" class="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 font-mono text-white" title="Địa chỉ 0-15 hoặc số 0-255">
+              <button type="button" onclick="phSap1UiAction('assemble')" class="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold ml-auto">Nạp ô</button>
+            </div>
+          ` : ''}
+          <div class="grid grid-cols-2 gap-1.5 max-h-[380px] overflow-y-auto pr-1" data-ph-scroll-id="sap1RamGrid">
             ${s.ram.map((val, idx) => {
               const isPc = s.pc === idx;
               const isMar = s.mar === idx;
               return `
                 <div class="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border text-xs font-mono ${isPc ? 'bg-sky-950/60 border-sky-400' : isMar ? 'bg-emerald-950/30 border-emerald-500/40' : 'bg-slate-950 border-slate-800'}">
-                  <span class="text-slate-400 w-7">${phHex2(idx).slice(1)}:</span>
+                  <span class="text-slate-400 w-6">${phHex2(idx).slice(1)}:</span>
                   <input type="text" maxlength="2" value="${phHex2(val)}" ${s.mode !== 'PROG' ? 'readonly' : ''}
                     onchange="phSap1UiAction('editRam',${idx},this.value)"
                     class="w-9 bg-slate-900 border ${s.mode === 'PROG' ? 'border-amber-500/50 text-amber-200' : 'border-slate-800 text-white'} rounded px-1 py-0.5 text-center uppercase focus:outline-none">
@@ -1214,6 +1330,48 @@ function phRenderSap1SimInner() {
           </div>
         </div>
       </div>
+    </div>
+  `;
+}
+
+function phRenderSap1SimInner() {
+  const s = _phSap1Sim;
+  return `
+    <div class="flex flex-col gap-4">
+      <!-- Top Control Deck (kept stable while dragging Hz slider or running Auto Clock) -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="font-bold text-base text-white flex items-center gap-2">
+              <i data-lucide="cpu" class="w-5 h-5 text-sky-400"></i>
+              <span>Giả lập Kiến trúc CPU SAP-1 Custom (8-bit TTL + SRAM 6264)</span>
+            </h3>
+            <p class="text-xs text-slate-400 mt-0.5">Kiểm tra Fetch–Decode–Execute, thanh ghi, cờ Carry/Zero & nạp lệnh Assembly trước khi cắm dây breadboard.</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            ${Object.entries(PH_SAP1_PRESETS).map(([k, p]) => `
+              <button type="button" onclick="phSap1LoadPreset('${k}')" class="px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${s.presetKey === k ? 'bg-sky-600 text-white border-sky-400' : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'}">${phSimEsc(p.title.split(':')[0])}: ${phSimEsc(p.title.split(':')[1] || '')}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+          <div class="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5">
+            <button type="button" onclick="phSap1UiAction('setMode','PROG')" class="px-2.5 py-1 rounded text-xs font-bold ${s.mode === 'PROG' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'}">PROG = 0 (Nạp RAM)</button>
+            <button type="button" onclick="phSap1UiAction('setMode','RUN')" class="px-2.5 py-1 rounded text-xs font-bold ${s.mode === 'RUN' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}">RUN = 1 (Chạy CPU)</button>
+          </div>
+          <button type="button" onclick="phSap1UiAction('stepT')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 text-xs font-semibold">Step 1 T-State</button>
+          <button type="button" onclick="phSap1UiAction('stepI')" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold">Step 1 Lệnh</button>
+          <button id="phSap1AutoBtn" type="button" onclick="phSap1UiAction('toggleAuto')" class="px-3 py-1.5 rounded-lg ${s.autoRun ? 'bg-rose-600 hover:bg-rose-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'} text-xs font-bold">${s.autoRun ? '⏸ Dừng Auto' : '▶ Auto Run'}</button>
+          <button type="button" onclick="phSap1Reset(true)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs">Reset PC/Reg</button>
+          <label class="flex items-center gap-1.5 text-xs text-slate-300 ml-auto">Clock:
+            <input id="phSap1HzSlider" type="range" min="1" max="20" value="${s.hz}" oninput="phSap1UiAction('setHz',this.value)" class="w-20 accent-emerald-500">
+            <span id="phSap1HzVal" class="font-mono text-emerald-300 w-10">${s.hz} Hz</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="phSap1LiveBody">${phRenderSap1LiveBodyHtml()}</div>
     </div>
   `;
 }
@@ -1348,15 +1506,43 @@ const PH_ANALOG_PRESETS = {
   }
 };
 
+function phAnalogChannelNames(presetKey) {
+  const map = {
+    newton_rc: ['X(t)', 'dX/dt'],
+    rlc_2nd: ['X (Vị trí)', 'Y (Vận tốc)'],
+    coupled_beats: ['X1', 'V1', 'X2', 'V2'],
+    coulomb: ['X(t)', 'V(t)'],
+    bouncing_ball: ['X (Ngang)', 'Vx', 'Y (Cao)', 'Vy'],
+    chua: ['VC1 (X)', 'VC2 (Y)', 'IL (Z)'],
+    lorenz: ['X', 'Y', 'Z (Scaled)'],
+    vdp_ecg: ['X (ECG)', 'Y (dX/dt)'],
+    henon_heiles: ['X', 'Px', 'Y', 'Py']
+  };
+  return map[presetKey] || ['CH1', 'CH2'];
+}
+
+function phAnalogReadChannels(s) {
+  const pre = PH_ANALOG_PRESETS[s.presetKey] || PH_ANALOG_PRESETS.chua;
+  const n = s.state.length;
+  const i1 = Math.max(0, Math.min(n - 1, s.ch1Idx ?? 0));
+  const i2 = Math.max(0, Math.min(n - 1, s.ch2Idx ?? (typeof pre.readCh2 === 'function' ? Math.min(2, n - 1) : Math.min(1, n - 1))));
+  const v1 = s.state[i1] ?? 0;
+  const v2 = (s.presetKey === 'lorenz' && i2 === 2) ? (s.state[2] - 2.0) : (s.state[i2] ?? 0);
+  return { ch1: v1, ch2: v2, i1, i2 };
+}
+
 function phAnalogInitState(presetKey = 'chua') {
   const pre = PH_ANALOG_PRESETS[presetKey] || PH_ANALOG_PRESETS.chua;
   const params = {};
   (pre.params || []).forEach(pr => { params[pr.id] = pr.def; });
+  const defaultCh2 = typeof pre.readCh2 === 'function' ? Math.min(2, pre.ic.length - 1) : Math.min(1, pre.ic.length - 1);
   return {
     presetKey,
     intMode: 'OP', // 'IC' | 'OP' | 'HOLD'
     capMode: '100nF', // '10nF' | '100nF' | '1uF'
     scopeMode: pre.xyDefault ? 'XY' : 'YT', // 'YT' | 'XY'
+    ch1Idx: 0,
+    ch2Idx: defaultCh2,
     running: true,
     t: 0,
     state: pre.ic.slice(),
@@ -1408,8 +1594,7 @@ function phAnalogStepRk4(sim, h = 0.02) {
   s.satWarning = sat;
   s.t += h;
 
-  const ch1 = s.state[0];
-  const ch2 = typeof pre.readCh2 === 'function' ? pre.readCh2(s.state) : (s.state[1] ?? 0);
+  const { ch1, ch2 } = phAnalogReadChannels(s);
   s.history.push({ ch1, ch2, t: s.t });
   if (s.history.length > 900) s.history.shift();
   return s;
@@ -1501,13 +1686,29 @@ function phAnalogDrawCanvas() {
 
 function phAnalogUpdateTelemetryDom() {
   const s = _phAnalogSim;
-  const pre = PH_ANALOG_PRESETS[s.presetKey] || PH_ANALOG_PRESETS.chua;
-  const ch1 = s.state[0] ?? 0;
-  const ch2 = typeof pre.readCh2 === 'function' ? pre.readCh2(s.state) : (s.state[1] ?? 0);
+  const chNames = phAnalogChannelNames(s.presetKey);
+  const { ch1, ch2, i1, i2 } = phAnalogReadChannels(s);
   const dmmEl = document.getElementById('phAnalogDmmReadout');
+  const dmm1 = document.getElementById('phAnalogDmmCh1');
+  const dmm2 = document.getElementById('phAnalogDmmCh2');
+  const statsEl = document.getElementById('phAnalogStatsReadout');
   const satEl = document.getElementById('phAnalogSatAlert');
+
   if (dmmEl) {
-    dmmEl.textContent = `CH1: ${ch1 >= 0 ? '+' : ''}${ch1.toFixed(3)} V  |  CH2: ${ch2 >= 0 ? '+' : ''}${ch2.toFixed(3)} V  |  t = ${s.t.toFixed(2)} s`;
+    dmmEl.textContent = `CH1 (${chNames[i1] || 'CH1'}): ${ch1 >= 0 ? '+' : ''}${ch1.toFixed(3)} V  |  CH2 (${chNames[i2] || 'CH2'}): ${ch2 >= 0 ? '+' : ''}${ch2.toFixed(3)} V  |  t = ${s.t.toFixed(2)} s`;
+  }
+  if (dmm1) dmm1.textContent = `CH1 (${chNames[i1] || 'CH1'}): ${ch1 >= 0 ? '+' : ''}${ch1.toFixed(4)} V`;
+  if (dmm2) dmm2.textContent = `CH2 (${chNames[i2] || 'CH2'}): ${ch2 >= 0 ? '+' : ''}${ch2.toFixed(4)} V`;
+  if (statsEl && s.history.length > 1) {
+    const win = s.history.slice(-240);
+    let min1 = Infinity, max1 = -Infinity, min2 = Infinity, max2 = -Infinity;
+    for (let k = 0; k < win.length; k++) {
+      if (win[k].ch1 < min1) min1 = win[k].ch1;
+      if (win[k].ch1 > max1) max1 = win[k].ch1;
+      if (win[k].ch2 < min2) min2 = win[k].ch2;
+      if (win[k].ch2 > max2) max2 = win[k].ch2;
+    }
+    statsEl.textContent = `CH1 Vpp=${(max1 - min1).toFixed(2)}V [${min1.toFixed(1)}, ${max1.toFixed(1)}] • CH2 Vpp=${(max2 - min2).toFixed(2)}V [${min2.toFixed(1)}, ${max2.toFixed(1)}]`;
   }
   if (satEl) {
     satEl.classList.toggle('hidden', !s.satWarning);
@@ -1521,7 +1722,7 @@ function phStartAnalogLoop() {
   }
   _phAnalogSim.running = true;
   const tick = () => {
-    if (!_phAnalogSim.running || typeof phSubTab !== 'undefined' && phSubTab !== 'sim' || typeof phActiveProjectId !== 'undefined' && phActiveProjectId !== 'analog_comp') {
+    if (!_phAnalogSim.running || phSimSubMode !== 'arch' || (typeof phSubTab !== 'undefined' && phSubTab !== 'sim') || (typeof phActiveProjectId !== 'undefined' && phActiveProjectId !== 'analog_comp')) {
       _phAnalogRaf = null;
       return;
     }
@@ -1541,6 +1742,15 @@ function phStartAnalogLoop() {
   }
 }
 
+function phAnalogSavePng() {
+  const canvas = document.getElementById('phAnalogScopeCanvas');
+  if (!canvas || typeof canvas.toDataURL !== 'function' || typeof document === 'undefined') return;
+  const a = document.createElement('a');
+  a.href = canvas.toDataURL('image/png');
+  a.download = `analog_${_phAnalogSim.presetKey}_${_phAnalogSim.scopeMode}.png`;
+  a.click();
+}
+
 function phAnalogUiAction(action, a1, a2) {
   const s = _phAnalogSim;
   if (action === 'preset') {
@@ -1550,6 +1760,23 @@ function phAnalogUiAction(action, a1, a2) {
     for (let i = 0; i < 60; i++) phAnalogStepRk4(_phAnalogSim, 0.016);
     phAnalogRefreshDom();
     phStartAnalogLoop();
+    return;
+  }
+  if (action === 'param') {
+    s.params[a1] = Number(a2);
+    const el = document.getElementById(`phAnalogParamVal_${a1}`);
+    if (el) el.textContent = Number(s.params[a1]).toFixed(2);
+    return;
+  }
+  if (action === 'vic') {
+    s.vicOffset = Number(a1);
+    const el = document.getElementById('phAnalogVicVal');
+    if (el) el.textContent = `${s.vicOffset >= 0 ? '+' : ''}${s.vicOffset.toFixed(1)}V`;
+    if (s.intMode === 'IC') {
+      phAnalogStepRk4(s, 0.016);
+      phAnalogDrawCanvas();
+      phAnalogUpdateTelemetryDom();
+    }
     return;
   }
   if (action === 'intMode') {
@@ -1562,10 +1789,12 @@ function phAnalogUiAction(action, a1, a2) {
     s.capMode = a1;
   } else if (action === 'scopeMode') {
     s.scopeMode = a1;
-  } else if (action === 'param') {
-    s.params[a1] = Number(a2);
-  } else if (action === 'vic') {
-    s.vicOffset = Number(a1);
+  } else if (action === 'ch1') {
+    s.ch1Idx = Number(a1) || 0;
+    s.history = [];
+  } else if (action === 'ch2') {
+    s.ch2Idx = Number(a1) || 0;
+    s.history = [];
   } else if (action === 'clearTrace') {
     s.history = [];
     s.intMode = 'IC';
@@ -1587,12 +1816,11 @@ function phAnalogRefreshDom() {
 function phRenderAnalogSimInner() {
   const s = _phAnalogSim;
   const pre = PH_ANALOG_PRESETS[s.presetKey] || PH_ANALOG_PRESETS.chua;
-  const ch1 = s.state[0] ?? 0;
-  const ch2 = typeof pre.readCh2 === 'function' ? pre.readCh2(s.state) : (s.state[1] ?? 0);
+  const chNames = phAnalogChannelNames(s.presetKey);
+  const { ch1, ch2, i1, i2 } = phAnalogReadChannels(s);
 
   return `
     <div class="flex flex-col gap-4">
-      <!-- Top Control & Presets -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -1629,11 +1857,21 @@ function phRenderAnalogSimInner() {
             <button type="button" onclick="phAnalogUiAction('scopeMode','YT')" class="px-2.5 py-1 rounded text-xs font-bold ${s.scopeMode === 'YT' ? 'bg-emerald-600 text-white' : 'text-slate-400'}">Scope Y-T</button>
             <button type="button" onclick="phAnalogUiAction('scopeMode','XY')" class="px-2.5 py-1 rounded text-xs font-bold ${s.scopeMode === 'XY' ? 'bg-emerald-600 text-white' : 'text-slate-400'}">Scope X-Y + Afterglow</button>
           </div>
-          <button type="button" onclick="phAnalogUiAction('clearTrace')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-xs ml-auto">↻ Reset & Xóa tia</button>
+          <div class="flex items-center gap-1.5 text-xs">
+            <select onchange="phAnalogUiAction('ch1',this.value)" class="bg-slate-950 border border-amber-500/40 rounded px-1.5 py-1 text-amber-300 font-mono" title="Chọn trục CH1">
+              ${chNames.map((nm, idx) => `<option value="${idx}" ${i1 === idx ? 'selected' : ''}>CH1: ${phSimEsc(nm)}</option>`).join('')}
+            </select>
+            <select onchange="phAnalogUiAction('ch2',this.value)" class="bg-slate-950 border border-sky-500/40 rounded px-1.5 py-1 text-sky-300 font-mono" title="Chọn trục CH2">
+              ${chNames.map((nm, idx) => `<option value="${idx}" ${i2 === idx ? 'selected' : ''}>CH2: ${phSimEsc(nm)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5 ml-auto">
+            <button type="button" onclick="phAnalogSavePng()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-600 text-xs">📷 Lưu PNG</button>
+            <button type="button" onclick="phAnalogUiAction('clearTrace')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-xs">↻ Reset</button>
+          </div>
         </div>
       </div>
 
-      <!-- Scope Screen + Potentiometers & DMM 25,000 -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div class="lg:col-span-8 bg-[#090d16] border border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
           <div class="flex items-center justify-between text-xs px-1">
@@ -1642,8 +1880,9 @@ function phRenderAnalogSimInner() {
           </div>
           <canvas id="phAnalogScopeCanvas" class="ph-sim-canvas w-full h-[320px] rounded-xl border border-slate-800 block"></canvas>
           <div id="phAnalogDmmReadout" class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs text-sky-300 text-center">
-            CH1: ${ch1 >= 0 ? '+' : ''}${ch1.toFixed(3)} V  |  CH2: ${ch2 >= 0 ? '+' : ''}${ch2.toFixed(3)} V  |  t = ${s.t.toFixed(2)} s
+            CH1 (${phSimEsc(chNames[i1])}): ${ch1 >= 0 ? '+' : ''}${ch1.toFixed(3)} V  |  CH2 (${phSimEsc(chNames[i2])}): ${ch2 >= 0 ? '+' : ''}${ch2.toFixed(3)} V  |  t = ${s.t.toFixed(2)} s
           </div>
+          <div id="phAnalogStatsReadout" class="px-2 text-[11px] font-mono text-slate-400 text-center">Đang đo biên độ Vpp / Vmin / Vmax...</div>
         </div>
 
         <div class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
@@ -1655,7 +1894,7 @@ function phRenderAnalogSimInner() {
               <label class="flex flex-col gap-1 text-xs text-slate-300">
                 <div class="flex justify-between">
                   <span>${phSimEsc(pr.label)}</span>
-                  <span class="font-mono text-sky-300 font-bold">${Number(s.params[pr.id]).toFixed(2)}</span>
+                  <span id="phAnalogParamVal_${pr.id}" class="font-mono text-sky-300 font-bold">${Number(s.params[pr.id]).toFixed(2)}</span>
                 </div>
                 <input type="range" min="${pr.min}" max="${pr.max}" step="${pr.step}" value="${s.params[pr.id]}"
                   oninput="phAnalogUiAction('param','${pr.id}',this.value)" class="w-full accent-violet-500">
@@ -1664,17 +1903,17 @@ function phRenderAnalogSimInner() {
             <label class="flex flex-col gap-1 text-xs text-slate-300 pt-2 border-t border-slate-800">
               <div class="flex justify-between">
                 <span>V_IC Offset (BB2)</span>
-                <span class="font-mono text-amber-300 font-bold">${s.vicOffset >= 0 ? '+' : ''}${s.vicOffset.toFixed(1)}V</span>
+                <span id="phAnalogVicVal" class="font-mono text-amber-300 font-bold">${s.vicOffset >= 0 ? '+' : ''}${s.vicOffset.toFixed(1)}V</span>
               </div>
               <input type="range" min="-5" max="5" step="0.5" value="${s.vicOffset}"
                 oninput="phAnalogUiAction('vic',this.value)" class="w-full accent-amber-500">
             </label>
           </div>
           <div class="bg-slate-950 border border-emerald-500/30 rounded-xl p-3 text-xs space-y-1 font-mono">
-            <div class="text-slate-400">DMM 25,000 COUNTS DCV</div>
-            <div class="text-emerald-300">CH1 (${phSimEsc(pre.ch1Label)}): ${ch1 >= 0 ? '+' : ''}${ch1.toFixed(4)} V</div>
-            <div class="text-sky-300">CH2 (${phSimEsc(pre.ch2Label)}): ${ch2 >= 0 ? '+' : ''}${ch2.toFixed(4)} V</div>
-            <div class="text-slate-400 text-[11px] pt-1 font-sans">Mẹo: Ở chế độ <b>IC</b> chỉnh pot cân bằng rồi gạt sang <b>OP</b> để thả nghiệm.</div>
+            <div class="text-slate-400">DMM 25,000 COUNTS DCV (LIVE)</div>
+            <div id="phAnalogDmmCh1" class="text-emerald-300">CH1 (${phSimEsc(chNames[i1])}): ${ch1 >= 0 ? '+' : ''}${ch1.toFixed(4)} V</div>
+            <div id="phAnalogDmmCh2" class="text-sky-300">CH2 (${phSimEsc(chNames[i2])}): ${ch2 >= 0 ? '+' : ''}${ch2.toFixed(4)} V</div>
+            <div class="text-slate-400 text-[11px] pt-1 font-sans">Mẹo: Kéo thanh POT trực tiếp để quan sát đồ thị phản hồi mượt theo thời gian thực.</div>
           </div>
         </div>
       </div>
@@ -1683,14 +1922,81 @@ function phRenderAnalogSimInner() {
 }
 
 // =========================================================================
-// PART 4: HUB ENTRYPOINTS (CALLED FROM projects_hub.js)
+// PART 4: HUB ENTRYPOINTS & 3-MODE SIMULATOR SWITCHER
 // =========================================================================
-function phRenderSimTab(bp) {
+function phSelectSimSubMode(mode, preselectIcId) {
+  phStopSimLoop();
+  phSimSubMode = mode;
+  if (preselectIcId && typeof phProteusSelectSingleIc === 'function') {
+    phProteusSelectSingleIc(preselectIcId, true);
+  }
+  const bp = typeof phGetBlueprint === 'function' ? phGetBlueprint() : null;
+  const wrap = document.getElementById('phSimTabContainer');
+  if (wrap && bp) {
+    wrap.innerHTML = phRenderSimTabInner(bp);
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+    phMountActiveSimulator(bp.id);
+  } else if (typeof renderProjectsWorkspace === 'function') {
+    renderProjectsWorkspace();
+  }
+}
+
+function phJumpToIcSimulator(icId) {
+  phSimSubMode = 'ic_bench';
+  if (typeof phProteusSelectSingleIc === 'function') phProteusSelectSingleIc(icId, true);
+  if (typeof phSelectSubTab === 'function') phSelectSubTab('sim');
+}
+
+function phRenderSimTabInner(bp) {
   const isSap = bp && bp.id === 'sap1_8bit';
-  return `<div id="phSimRootMount">${isSap ? phRenderSap1SimInner() : phRenderAnalogSimInner()}</div>`;
+  const modes = [
+    ['arch', isSap ? '1. CPU SAP-1 Toàn Hệ Thống' : '1. Máy tính Analog RK4 & Scope', isSap ? 'cpu' : 'activity'],
+    ['ic_bench', `2. Test từng con IC (${(bp?.icProfiles || []).length} IC)`, 'microchip'],
+    ['proteus', '3. Nối nhiều IC (Mini-Proteus)', 'circuit-board']
+  ];
+
+  let bodyHtml = '';
+  if (phSimSubMode === 'ic_bench') {
+    bodyHtml = typeof phRenderProteusIcBench === 'function'
+      ? phRenderProteusIcBench(bp)
+      : '<div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">Đang tải bộ test từng IC...</div>';
+  } else if (phSimSubMode === 'proteus') {
+    bodyHtml = typeof phRenderProteusSandbox === 'function'
+      ? phRenderProteusSandbox(bp)
+      : '<div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">Đang tải Mini-Proteus...</div>';
+  } else {
+    bodyHtml = isSap ? phRenderSap1SimInner() : phRenderAnalogSimInner();
+  }
+
+  return `
+    <div class="flex flex-col gap-3">
+      <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-2 flex flex-wrap gap-1.5 items-center">
+        ${modes.map(([id, lbl, icon]) => `
+          <button type="button" onclick="phSelectSimSubMode('${id}')"
+            class="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${phSimSubMode === id ? (isSap ? 'bg-sky-600 text-white border-sky-400 shadow' : 'bg-violet-600 text-white border-violet-400 shadow') : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'}">
+            <i data-lucide="${icon}" class="w-3.5 h-3.5"></i>
+            <span>${lbl}</span>
+          </button>
+        `).join('')}
+      </div>
+      <div id="phSimRootMount">${bodyHtml}</div>
+    </div>
+  `;
+}
+
+function phRenderSimTab(bp) {
+  return `<div id="phSimTabContainer">${phRenderSimTabInner(bp)}</div>`;
 }
 
 function phMountActiveSimulator(projId) {
+  if (phSimSubMode === 'proteus') {
+    if (typeof phProteusMountSandbox === 'function') phProteusMountSandbox(projId);
+    return;
+  }
+  if (phSimSubMode === 'ic_bench') {
+    if (typeof phProteusMountIcBench === 'function') phProteusMountIcBench(projId);
+    return;
+  }
   if (projId === 'analog_comp') {
     if (_phSap1Timer !== null) { clearInterval(_phSap1Timer); _phSap1Timer = null; }
     if (_phAnalogSim.history.length === 0) {

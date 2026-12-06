@@ -585,12 +585,12 @@ function phRenderOverviewTab(bp, st) {
 
       <!-- 4 Live KPI Cards -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <button type="button" onclick="phSelectSubTab('checklist'); phChecklistView='roadmap'; renderProjectsWorkspace();" class="text-left bg-slate-900 border border-slate-800 hover:border-sky-500/40 rounded-xl p-3.5 transition">
+        <button type="button" onclick="phChecklistView='roadmap'; phSelectSubTab('checklist');" class="text-left bg-slate-900 border border-slate-800 hover:border-sky-500/40 rounded-xl p-3.5 transition">
           <p class="text-[11px] text-slate-400">Tiến độ Roadmap</p>
           <p class="text-xl font-bold text-white mt-0.5">${stats.doneTasks}/${stats.allTasks.length} <span class="text-xs font-mono text-sky-400">(${stats.taskPct}%)</span></p>
           <p class="text-[11px] text-slate-400 mt-1">${stats.doneSteps}/${stats.totalSteps} bước con • ${stats.activeTasks} đang làm</p>
         </button>
-        <button type="button" onclick="phSelectSubTab('checklist'); phChecklistView='safety'; renderProjectsWorkspace();" class="text-left bg-slate-900 border border-slate-800 hover:border-amber-500/40 rounded-xl p-3.5 transition">
+        <button type="button" onclick="phChecklistView='safety'; phSelectSubTab('checklist');" class="text-left bg-slate-900 border border-slate-800 hover:border-amber-500/40 rounded-xl p-3.5 transition">
           <p class="text-[11px] text-slate-400">An toàn trước cấp nguồn</p>
           <p class="text-xl font-bold ${stats.safetyDone === stats.safetyTotal ? 'text-emerald-400' : 'text-amber-300'} mt-0.5">${stats.safetyDone}/${stats.safetyTotal}</p>
           <p class="text-[11px] text-slate-400 mt-1">${stats.safetyDone === stats.safetyTotal ? 'Đã kiểm đủ mục an toàn ✓' : 'Bấm để rà soát trước khi bật điện'}</p>
@@ -600,7 +600,7 @@ function phRenderOverviewTab(bp, st) {
           <p class="text-xl font-bold text-emerald-400 mt-0.5">${stats.bomReadyCount}/${stats.bomTotal} <span class="text-xs font-normal text-slate-400">mục đủ</span></p>
           <p class="text-[11px] text-slate-400 mt-1">${stats.bomMissingCount} mục thiếu/chưa gắn kho • ${stats.bomInUseTotal} con cắm mạch</p>
         </button>
-        <button type="button" onclick="phSelectSubTab('checklist'); phChecklistView='acceptance'; renderProjectsWorkspace();" class="text-left bg-slate-900 border border-slate-800 hover:border-violet-500/40 rounded-xl p-3.5 transition">
+        <button type="button" onclick="phChecklistView='acceptance'; phSelectSubTab('checklist');" class="text-left bg-slate-900 border border-slate-800 hover:border-violet-500/40 rounded-xl p-3.5 transition">
           <p class="text-[11px] text-slate-400">Nghiệm thu phần cứng</p>
           <p class="text-xl font-bold text-violet-300 mt-0.5">${stats.accDone}/${stats.accTotal}</p>
           <p class="text-[11px] text-slate-400 mt-1">Các bài test sống & nghiệm thu</p>
@@ -1654,6 +1654,9 @@ function phRenderIcDetailInner(bp, activeIc, q) {
           <p class="text-xs text-amber-300 font-mono mt-1">${phEsc(activeIc.powerPins)} • ${phEsc(activeIc.module)}</p>
         </div>
         <div class="flex items-center gap-1.5 flex-wrap">
+          <button type="button" onclick="phJumpToIcSimulator('${phEsc(activeIc.id)}')" class="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/40 text-xs font-bold flex items-center gap-1">
+            <i data-lucide="zap" class="w-3.5 h-3.5"></i> Giả lập IC này (Proteus)
+          </button>
           ${activeInv?.primaryPart ? `
             ${activeInv.primaryPart.boxId ? `
               <button type="button" onclick="locateInBox('${phEsc(activeInv.primaryPart.boxId)}','${phEsc(activeInv.primaryPart.cell)}','${phEsc(activeInv.primaryPart.subCell || '')}')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-xs font-medium flex items-center gap-1">
