@@ -1966,13 +1966,34 @@ function phSelectPin(pinNum) {
 }
 
 function phJumpToIc(icId) {
-  const bp = phGetBlueprint(phActiveProjectId);
+  const upper = String(icId || '').toUpperCase();
+  const allBps = phGetBlueprints();
+  let bp = phGetBlueprint(phActiveProjectId);
+  let target = (bp?.icProfiles || []).find(ic => ic.id.toUpperCase() === upper || ic.code.toUpperCase() === upper);
+  if (!target) {
+    for (const candidate of allBps) {
+      const found = (candidate.icProfiles || []).find(ic => ic.id.toUpperCase() === upper || ic.code.toUpperCase() === upper);
+      if (found) {
+        bp = candidate;
+        target = found;
+        phActiveProjectId = candidate.id;
+        localStorage.setItem('ee_ph_active_project', candidate.id);
+        break;
+      }
+    }
+  }
   if (!bp) return;
-  const target = (bp.icProfiles || []).find(ic => ic.id.toUpperCase() === String(icId).toUpperCase() || ic.code.toUpperCase() === String(icId).toUpperCase());
   if (target) {
     phSelectedIcByProj[bp.id] = target.id;
   }
   phIcSearch = '';
+  const needSwitch = typeof blCurrentApp !== 'undefined' && blCurrentApp !== 'projects' && typeof switchWorkspaceApp === 'function';
+  if (needSwitch) {
+    phSubTab = 'ic';
+    localStorage.setItem('ee_ph_active_subtab', 'ic');
+    switchWorkspaceApp('projects');
+    return;
+  }
   const wasIcTab = phSubTab === 'ic';
   if (wasIcTab) {
     phRefreshIcDetailOnly(false);

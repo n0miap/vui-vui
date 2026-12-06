@@ -1051,8 +1051,9 @@
     function bootAuthenticatedApp() {
       init();
       if (typeof setupPinoutClipboardPaste === 'function') setupPinoutClipboardPaste();
-      if (sessionStorage.getItem('ee_active_workspace_app') === 'projects' && typeof switchWorkspaceApp === 'function') {
-        switchWorkspaceApp('projects');
+      const savedApp = sessionStorage.getItem('ee_active_workspace_app');
+      if ((savedApp === 'projects' || savedApp === 'proteus') && typeof switchWorkspaceApp === 'function') {
+        switchWorkspaceApp(savedApp);
       }
     }
 

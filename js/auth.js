@@ -979,6 +979,7 @@ function handleAuthLogout(skipConfirm = false) {
     try { localStorage.removeItem(k); } catch (_) {}
   });
   if (typeof updateAiSettingsUI === 'function') updateAiSettingsUI();
+  if (typeof phProteusResetSessionCache === 'function') phProteusResetSessionCache();
   if (typeof stopBedlightRealtime === 'function') stopBedlightRealtime(true);
   if (typeof switchWorkspaceApp === 'function') switchWorkspaceApp('inventory');
   if (typeof renderParts === 'function') renderParts();

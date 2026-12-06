@@ -2152,19 +2152,15 @@ function phRenderSimTabInner(bp) {
   const isSap = bp && bp.id === 'sap1_8bit';
   const modes = [
     ['arch', isSap ? '1. CPU SAP-1 Toàn Hệ Thống' : '1. Máy tính Analog RK4 & Scope', isSap ? 'cpu' : 'activity'],
-    ['ic_bench', `2. Test từng con IC (${(bp?.icProfiles || []).length} IC)`, 'microchip'],
-    ['proteus', '3. Nối nhiều IC (Mini-Proteus)', 'circuit-board']
+    ['ic_bench', `2. Test từng con IC (${(bp?.icProfiles || []).length} IC)`, 'microchip']
   ];
+  if (phSimSubMode === 'proteus') phSimSubMode = 'arch';
 
   let bodyHtml = '';
   if (phSimSubMode === 'ic_bench') {
     bodyHtml = typeof phRenderProteusIcBench === 'function'
       ? phRenderProteusIcBench(bp)
       : '<div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">Đang tải bộ test từng IC...</div>';
-  } else if (phSimSubMode === 'proteus') {
-    bodyHtml = typeof phRenderProteusSandbox === 'function'
-      ? phRenderProteusSandbox(bp)
-      : '<div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">Đang tải Mini-Proteus...</div>';
   } else {
     bodyHtml = isSap ? phRenderSap1SimInner() : phRenderAnalogSimInner();
   }
@@ -2179,6 +2175,11 @@ function phRenderSimTabInner(bp) {
             <span>${lbl}</span>
           </button>
         `).join('')}
+        <button type="button" onclick="if(typeof switchWorkspaceApp==='function') switchWorkspaceApp('proteus')"
+          class="ml-auto flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 transition">
+          <i data-lucide="circuit-board" class="w-3.5 h-3.5"></i>
+          <span>Mở tab Mini-Proteus độc lập ↗</span>
+        </button>
       </div>
       <div id="phSimRootMount">${bodyHtml}</div>
     </div>

@@ -688,18 +688,23 @@ function buildBedlightUI() {
 function updateAppSwitcherStyles() {
   const isBed = blCurrentApp === 'bedlight';
   const isProj = blCurrentApp === 'projects';
-  const isInv = !isBed && !isProj;
+  const isProt = blCurrentApp === 'proteus';
+  const isInv = !isBed && !isProj && !isProt;
   const activeCls = 'bg-emerald-600 text-white border-emerald-400 shadow-md shadow-emerald-950/50';
   const activeProjCls = 'bg-violet-600 text-white border-violet-400 shadow-md shadow-violet-950/50';
+  const activeProtCls = 'bg-sky-600 text-white border-sky-400 shadow-md shadow-sky-950/50';
   const activeBedCls = 'bg-cyan-600 text-white border-cyan-400 shadow-md shadow-cyan-950/50';
   const idleCls = 'bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white hover:bg-slate-800';
 
   const invBtn = blEl('appSwitchBtn_inventory');
   const projBtn = blEl('appSwitchBtn_projects');
+  const protBtn = blEl('appSwitchBtn_proteus');
   const bedBtn = blEl('appSwitchBtn_bedlight');
   if (invBtn) invBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isInv ? activeCls : idleCls}`;
   if (projBtn) projBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isProj ? activeProjCls : idleCls}`;
-  if (bedBtn) bedBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isBed ? activeBedCls : idleCls}`;
+  if (protBtn) protBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isProt ? activeProtCls : idleCls}`;
+  const hideBed = typeof isOwnerAccount === 'function' && !isOwnerAccount();
+  if (bedBtn) bedBtn.className = `${hideBed ? 'hidden ' : ''}flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isBed ? activeBedCls : idleCls}`;
 }
 
 async function switchWorkspaceApp(targetApp) {
@@ -708,6 +713,7 @@ async function switchWorkspaceApp(targetApp) {
   }
   if (targetApp === 'bedlight') blCurrentApp = 'bedlight';
   else if (targetApp === 'projects') blCurrentApp = 'projects';
+  else if (targetApp === 'proteus') blCurrentApp = 'proteus';
   else blCurrentApp = 'inventory';
 
   sessionStorage.setItem('ee_active_workspace_app', blCurrentApp);
@@ -744,6 +750,18 @@ async function switchWorkspaceApp(targetApp) {
     } else {
       if (typeof phStopSimLoop === 'function') phStopSimLoop();
       projView.classList.add('hidden');
+    }
+  }
+
+  const protView = blEl('proteusAppView');
+  if (protView) {
+    if (blCurrentApp === 'proteus') {
+      if (typeof renderProteusWorkspace === 'function') renderProteusWorkspace();
+      protView.classList.remove('hidden');
+    } else {
+      if (typeof phProteusStopAutoClock === 'function') phProteusStopAutoClock();
+      if (typeof phProteusFlushDraftSave === 'function') phProteusFlushDraftSave();
+      protView.classList.add('hidden');
     }
   }
 
@@ -2999,6 +3017,8 @@ function startOwnerBedlightOnUnlock() {
     switchWorkspaceApp('bedlight');
   } else if (blCurrentApp === 'projects') {
     switchWorkspaceApp('projects');
+  } else if (blCurrentApp === 'proteus') {
+    switchWorkspaceApp('proteus');
   } else {
     updateAppSwitcherStyles();
     blRefreshStatus(false);

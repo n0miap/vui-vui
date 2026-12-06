@@ -45,8 +45,10 @@ function phPrPinExpectsAnalog(model, pin) {
   if (model.kind === 'analog') return true;
   if (model.code === 'NE555' && (pin.id === 'TRIG' || pin.id === 'THRES')) return true;
   if (model.code === 'DG412DJ' && (pin.id === 'S1' || pin.id === 'S2')) return true;
-  if (model.code === 'LM311' && (pin.id === 'VP' || pin.id === 'VN')) return true;
+  if ((model.code === 'LM311' || model.code === 'LM393') && (pin.id === 'VP' || pin.id === 'VN')) return true;
   if (model.code === 'CD4066' && pin.id === 'IN') return true;
+  if (model.code === 'DAC0808' && pin.id === 'VREF') return true;
+  if (model.code === 'ADC0804' && (pin.id === 'VIN' || pin.id === 'VREF')) return true;
   return false;
 }
 
@@ -547,6 +549,259 @@ const PH_PROTEUS_MODELS = {
       return { outputs: { D0: v & 1, D1: (v >> 1) & 1, D2: (v >> 2) & 1, D3: (v >> 3) & 1 }, note: `ĐỌC M[${addr}]=0x${v.toString(16).toUpperCase()}` };
     }
   },
+  // ---------- EXTRA DIGITAL TTL / CMOS ICs (SANDBOX LIBRARY) ----------
+  '74LS02': {
+    code: '74LS02', label: 'Quad 2-in NOR Gate', kind: 'digital', domain: 'sap1', w: 130, h: 120,
+    pins: [
+      { id: '1A', label: '1A(2)', side: 'L', dir: 'in' }, { id: '1B', label: '1B(3)', side: 'L', dir: 'in' },
+      { id: '2A', label: '2A(5)', side: 'L', dir: 'in' }, { id: '2B', label: '2B(6)', side: 'L', dir: 'in' },
+      { id: '1Y', label: '1Y(1)', side: 'R', dir: 'out' }, { id: '2Y', label: '2Y(4)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i) {
+      const y1 = (phPrBit(i['1A']) | phPrBit(i['1B'])) ? 0 : 1;
+      const y2 = (phPrBit(i['2A']) | phPrBit(i['2B'])) ? 0 : 1;
+      return { outputs: { '1Y': y1, '2Y': y2 }, note: `1Y=${y1}, 2Y=${y2} (NOR)` };
+    }
+  },
+  '74LS74': {
+    code: '74LS74', label: 'Dual D Flip-Flop (~PRE/~CLR)', kind: 'digital', domain: 'sap1', w: 148, h: 126,
+    pins: [
+      { id: 'CLK', label: 'CLK(3)', side: 'L', dir: 'in' }, { id: 'D', label: 'D(2)', side: 'L', dir: 'in' },
+      { id: 'PRE', label: '~PRE(4)', side: 'L', dir: 'in' }, { id: 'CLR', label: '~CLR(1)', side: 'L', dir: 'in' },
+      { id: 'Q', label: 'Q(5)', side: 'R', dir: 'out' }, { id: 'NQ', label: '~Q(6)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ q: 0, prevClk: 0 }),
+    eval(i, st, clkPulse) {
+      const pre = phPrBit(i.PRE, 1), clr = phPrBit(i.CLR, 1);
+      const hasClkIn = i.CLK !== undefined;
+      const clk = clkPulse ? 1 : (hasClkIn ? phPrBit(i.CLK, 0) : (st.prevClk || 0));
+      const rising = clkPulse || (hasClkIn && clk === 1 && st.prevClk === 0);
+      if (clkPulse) st.prevClk = 0;
+      else if (hasClkIn) st.prevClk = clk;
+      if (pre === 0 && clr === 0) {
+        return { outputs: { Q: 1, NQ: 1 }, note: 'Q=1, ~Q=1 (Cấm!)', warn: 'Cảnh báo 74LS74: ~PRE=0 và ~CLR=0 đồng thời (trạng thái bất định)!' };
+      }
+      if (pre === 0) st.q = 1;
+      else if (clr === 0) st.q = 0;
+      else if (rising) st.q = phPrBit(i.D, 0);
+      return { outputs: { Q: st.q, NQ: st.q ^ 1 }, note: `D-FF: Q=${st.q}, ~Q=${st.q ^ 1}` };
+    }
+  },
+  '74LS76': {
+    code: '74LS76', label: 'Dual JK Flip-Flop (Toggle)', kind: 'digital', domain: 'sap1', w: 150, h: 146,
+    pins: [
+      { id: 'CLK', label: 'CLK(1)', side: 'L', dir: 'in' },
+      { id: 'J', label: 'J(4)', side: 'L', dir: 'in' }, { id: 'K', label: 'K(16)', side: 'L', dir: 'in' },
+      { id: 'PRE', label: '~PRE(2)', side: 'L', dir: 'in' }, { id: 'CLR', label: '~CLR(3)', side: 'L', dir: 'in' },
+      { id: 'Q', label: 'Q(15)', side: 'R', dir: 'out' }, { id: 'NQ', label: '~Q(14)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ q: 0, prevClk: 0 }),
+    eval(i, st, clkPulse) {
+      const pre = phPrBit(i.PRE, 1), clr = phPrBit(i.CLR, 1);
+      const j = phPrBit(i.J, 1), k = phPrBit(i.K, 1);
+      const hasClkIn = i.CLK !== undefined;
+      const clk = clkPulse ? 1 : (hasClkIn ? phPrBit(i.CLK, 0) : (st.prevClk || 0));
+      const rising = clkPulse || (hasClkIn && clk === 1 && st.prevClk === 0);
+      if (clkPulse) st.prevClk = 0;
+      else if (hasClkIn) st.prevClk = clk;
+      if (pre === 0 && clr === 0) {
+        return { outputs: { Q: 1, NQ: 1 }, note: 'Q=1, ~Q=1 (Cấm!)', warn: 'Cảnh báo 74LS76: ~PRE=0 và ~CLR=0 đồng thời!' };
+      }
+      if (pre === 0) st.q = 1;
+      else if (clr === 0) st.q = 0;
+      else if (rising) {
+        if (j === 1 && k === 0) st.q = 1;
+        else if (j === 0 && k === 1) st.q = 0;
+        else if (j === 1 && k === 1) st.q = st.q ^ 1;
+      }
+      const modeLbl = j && k ? 'Toggle' : j ? 'Set' : k ? 'Reset' : 'Hold';
+      return { outputs: { Q: st.q, NQ: st.q ^ 1 }, note: `JK(${modeLbl}): Q=${st.q}` };
+    }
+  },
+  '74LS47': {
+    code: '74LS47', label: 'BCD → LED 7 Đoạn (Anode chung)', kind: 'digital', domain: 'sap1', w: 162, h: 176,
+    pins: [
+      { id: 'A0', label: 'A0(7)', side: 'L', dir: 'in' }, { id: 'A1', label: 'A1(1)', side: 'L', dir: 'in' },
+      { id: 'A2', label: 'A2(2)', side: 'L', dir: 'in' }, { id: 'A3', label: 'A3(6)', side: 'L', dir: 'in' },
+      { id: 'LT', label: '~LT(3)', side: 'L', dir: 'in' }, { id: 'BI', label: '~BI(4)', side: 'L', dir: 'in' },
+      { id: 'a', label: '~a(13)', side: 'R', dir: 'out' }, { id: 'b', label: '~b(12)', side: 'R', dir: 'out' },
+      { id: 'c', label: '~c(11)', side: 'R', dir: 'out' }, { id: 'd', label: '~d(10)', side: 'R', dir: 'out' },
+      { id: 'e', label: '~e(9)', side: 'R', dir: 'out' }, { id: 'f', label: '~f(15)', side: 'R', dir: 'out' },
+      { id: 'g', label: '~g(14)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ segMask: 0x3F, digit: '0' }),
+    eval(i, st) {
+      // Bit order: a=bit0 .. g=bit6 (1 = LED segment ON)
+      const table = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x58, 0x4C, 0x62, 0x69, 0x78, 0x00];
+      const bi = phPrBit(i.BI, 1), lt = phPrBit(i.LT, 1);
+      const bcd = (phPrBit(i.A0) | (phPrBit(i.A1) << 1) | (phPrBit(i.A2) << 2) | (phPrBit(i.A3) << 3)) & 0x0F;
+      let mask = table[bcd] ?? 0;
+      let digit = bcd <= 9 ? String(bcd) : (bcd === 15 ? ' ' : '?');
+      if (bi === 0) { mask = 0; digit = ' '; }
+      else if (lt === 0) { mask = 0x7F; digit = '8'; }
+      st.segMask = mask;
+      st.digit = digit;
+      // 74LS47 outputs are active-LOW (0 = ON)
+      return {
+        outputs: {
+          a: (mask & 1) ? 0 : 1, b: (mask & 2) ? 0 : 1, c: (mask & 4) ? 0 : 1,
+          d: (mask & 8) ? 0 : 1, e: (mask & 16) ? 0 : 1, f: (mask & 32) ? 0 : 1, g: (mask & 64) ? 0 : 1
+        },
+        note: bi === 0 ? 'Blank (~BI=0)' : lt === 0 ? 'Lamp Test (8)' : `BCD = ${bcd}`
+      };
+    }
+  },
+  '74LS85': {
+    code: '74LS85', label: '4-Bit Magnitude Comparator', kind: 'digital', domain: 'sap1', w: 156, h: 196,
+    pins: [
+      { id: 'A0', label: 'A0(10)', side: 'L', dir: 'in' }, { id: 'A1', label: 'A1(12)', side: 'L', dir: 'in' },
+      { id: 'A2', label: 'A2(13)', side: 'L', dir: 'in' }, { id: 'A3', label: 'A3(15)', side: 'L', dir: 'in' },
+      { id: 'B0', label: 'B0(9)', side: 'L', dir: 'in' }, { id: 'B1', label: 'B1(11)', side: 'L', dir: 'in' },
+      { id: 'B2', label: 'B2(14)', side: 'L', dir: 'in' }, { id: 'B3', label: 'B3(1)', side: 'L', dir: 'in' },
+      { id: 'AGB', label: 'A>B(5)', side: 'R', dir: 'out' }, { id: 'AEB', label: 'A=B(6)', side: 'R', dir: 'out' },
+      { id: 'ALB', label: 'A<B(7)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i) {
+      const a = phPrBit(i.A0) | (phPrBit(i.A1) << 1) | (phPrBit(i.A2) << 2) | (phPrBit(i.A3) << 3);
+      const b = phPrBit(i.B0) | (phPrBit(i.B1) << 1) | (phPrBit(i.B2) << 2) | (phPrBit(i.B3) << 3);
+      const agb = a > b ? 1 : 0, aeb = a === b ? 1 : 0, alb = a < b ? 1 : 0;
+      const sym = agb ? '>' : aeb ? '=' : '<';
+      return { outputs: { AGB: agb, AEB: aeb, ALB: alb }, note: `A(${a}) ${sym} B(${b})` };
+    }
+  },
+  '74LS90': {
+    code: '74LS90', label: 'Decade Counter (BCD 0–9)', kind: 'digital', domain: 'sap1', w: 146, h: 132,
+    pins: [
+      { id: 'CLK', label: 'CLK(14)', side: 'L', dir: 'in' },
+      { id: 'R0', label: 'R0(2,3)', side: 'L', dir: 'in' }, { id: 'R9', label: 'R9(6,7)', side: 'L', dir: 'in' },
+      { id: 'QA', label: 'QA(12)', side: 'R', dir: 'out' }, { id: 'QB', label: 'QB(9)', side: 'R', dir: 'out' },
+      { id: 'QC', label: 'QC(8)', side: 'R', dir: 'out' }, { id: 'QD', label: 'QD(11)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ q: 0, prevClk: 0 }),
+    eval(i, st, clkPulse) {
+      const r0 = phPrBit(i.R0, 0), r9 = phPrBit(i.R9, 0);
+      const hasClkIn = i.CLK !== undefined;
+      const clk = clkPulse ? 1 : (hasClkIn ? phPrBit(i.CLK, 0) : (st.prevClk || 0));
+      const rising = clkPulse || (hasClkIn && clk === 1 && st.prevClk === 0);
+      if (clkPulse) st.prevClk = 0;
+      else if (hasClkIn) st.prevClk = clk;
+      if (r9 === 1) st.q = 9;
+      else if (r0 === 1) st.q = 0;
+      else if (rising) st.q = ((st.q || 0) + 1) % 10;
+      const q = st.q;
+      return {
+        outputs: { QA: q & 1, QB: (q >> 1) & 1, QC: (q >> 2) & 1, QD: (q >> 3) & 1 },
+        note: `BCD = ${q} (0–9)`
+      };
+    }
+  },
+  '74LS139': {
+    code: '74LS139', label: '2-to-4 Decoder (~Y)', kind: 'digital', domain: 'sap1', w: 142, h: 128,
+    pins: [
+      { id: 'G', label: '~G(1)', side: 'L', dir: 'in' },
+      { id: 'A', label: 'A(2)', side: 'L', dir: 'in' }, { id: 'B', label: 'B(3)', side: 'L', dir: 'in' },
+      { id: 'Y0', label: '~Y0(4)', side: 'R', dir: 'out' }, { id: 'Y1', label: '~Y1(5)', side: 'R', dir: 'out' },
+      { id: 'Y2', label: '~Y2(6)', side: 'R', dir: 'out' }, { id: 'Y3', label: '~Y3(7)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i) {
+      const g = phPrBit(i.G, 0);
+      const idx = phPrBit(i.A) | (phPrBit(i.B) << 1);
+      const out = { Y0: 1, Y1: 1, Y2: 1, Y3: 1 };
+      if (g === 0) out[`Y${idx}`] = 0;
+      return { outputs: out, note: g === 0 ? `Active ~Y${idx}=0` : 'Disabled (~G=1)' };
+    }
+  },
+  '74LS148': {
+    code: '74LS148', label: '8→3 Priority Encoder (~In)', kind: 'digital', domain: 'sap1', w: 160, h: 196,
+    pins: [
+      { id: 'I0', label: '~I0(10)', side: 'L', dir: 'in' }, { id: 'I1', label: '~I1(11)', side: 'L', dir: 'in' },
+      { id: 'I2', label: '~I2(12)', side: 'L', dir: 'in' }, { id: 'I3', label: '~I3(13)', side: 'L', dir: 'in' },
+      { id: 'I4', label: '~I4(1)', side: 'L', dir: 'in' }, { id: 'I5', label: '~I5(2)', side: 'L', dir: 'in' },
+      { id: 'I6', label: '~I6(3)', side: 'L', dir: 'in' }, { id: 'I7', label: '~I7(4)', side: 'L', dir: 'in' },
+      { id: 'A0', label: '~A0(9)', side: 'R', dir: 'out' }, { id: 'A1', label: '~A1(7)', side: 'R', dir: 'out' },
+      { id: 'A2', label: '~A2(6)', side: 'R', dir: 'out' }, { id: 'GS', label: '~GS(14)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i) {
+      let hi = -1;
+      for (let b = 7; b >= 0; b--) {
+        if (phPrBit(i[`I${b}`], 1) === 0) { hi = b; break; }
+      }
+      if (hi < 0) return { outputs: { A0: 1, A1: 1, A2: 1, GS: 1 }, note: 'Idle (kéo ~Ix=0)' };
+      const inv = (~hi) & 7;
+      return {
+        outputs: { A0: inv & 1, A1: (inv >> 1) & 1, A2: (inv >> 2) & 1, GS: 0 },
+        note: `Ưu tiên ~I${hi} → mã ${hi}`
+      };
+    }
+  },
+  '74LS595': {
+    code: '74LS595', label: '8-Bit Shift Reg SIPO (Arduino)', kind: 'digital', domain: 'sap1', w: 158, h: 168,
+    pins: [
+      { id: 'SER', label: 'SER(14)', side: 'L', dir: 'in' }, { id: 'CLK', label: 'SRCLK(11)', side: 'L', dir: 'in' },
+      { id: 'RCLK', label: 'RCLK(12)', side: 'L', dir: 'in' }, { id: 'CLR', label: '~SRCLR(10)', side: 'L', dir: 'in' },
+      { id: 'OE', label: '~OE(13)', side: 'L', dir: 'in' },
+      { id: 'Q0', label: 'QA(15)', side: 'R', dir: 'out' }, { id: 'Q1', label: 'QB(1)', side: 'R', dir: 'out' },
+      { id: 'Q2', label: 'QC(2)', side: 'R', dir: 'out' }, { id: 'Q3', label: 'QD(3)', side: 'R', dir: 'out' },
+      { id: 'QH', label: 'QH\'(9)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ shift: 0, latch: 0, prevClk: 0, prevRclk: 0 }),
+    eval(i, st, clkPulse) {
+      const clr = phPrBit(i.CLR, 1), oe = phPrBit(i.OE, 0), ser = phPrBit(i.SER, 0);
+      const hasClkIn = i.CLK !== undefined;
+      const clk = clkPulse ? 1 : (hasClkIn ? phPrBit(i.CLK, 0) : (st.prevClk || 0));
+      const srRising = clkPulse || (hasClkIn && clk === 1 && st.prevClk === 0);
+      if (clkPulse) st.prevClk = 0;
+      else if (hasClkIn) st.prevClk = clk;
+
+      const hasRclk = i.RCLK !== undefined && i.RCLK !== 'Z';
+      const rclk = hasRclk ? phPrBit(i.RCLK, 0) : 0;
+      const rcRising = hasRclk && rclk === 1 && st.prevRclk === 0;
+      if (hasRclk) st.prevRclk = rclk;
+
+      if (clr === 0) st.shift = 0;
+      else if (srRising) st.shift = (((st.shift || 0) << 1) | ser) & 0xFF;
+
+      if (rcRising || (!hasRclk && (srRising || clr === 0))) st.latch = st.shift;
+      const q = st.latch || 0;
+      const qh = (st.shift >> 7) & 1;
+      if (oe === 1) return { outputs: { Q0: 'Z', Q1: 'Z', Q2: 'Z', Q3: 'Z', QH: qh }, note: `Lưu 0x${(q & 0xF).toString(16).toUpperCase()} (Hi-Z)` };
+      return {
+        outputs: { Q0: q & 1, Q1: (q >> 1) & 1, Q2: (q >> 2) & 1, Q3: (q >> 3) & 1, QH: qh },
+        note: `SIPO = ${phBin4(q & 0xF)} (0x${(q & 0xF).toString(16).toUpperCase()})`
+      };
+    }
+  },
+  CD4017: {
+    code: 'CD4017', label: 'Johnson Decade Counter (Chạy LED)', kind: 'digital', domain: 'sap1', w: 154, h: 204,
+    pins: [
+      { id: 'CLK', label: 'CLK(14)', side: 'L', dir: 'in' },
+      { id: 'EN', label: '~INH(13)', side: 'L', dir: 'in' }, { id: 'RST', label: 'RST(15)', side: 'L', dir: 'in' },
+      { id: 'Q0', label: 'Q0(3)', side: 'R', dir: 'out' }, { id: 'Q1', label: 'Q1(2)', side: 'R', dir: 'out' },
+      { id: 'Q2', label: 'Q2(4)', side: 'R', dir: 'out' }, { id: 'Q3', label: 'Q3(7)', side: 'R', dir: 'out' },
+      { id: 'Q4', label: 'Q4(10)', side: 'R', dir: 'out' }, { id: 'Q5', label: 'Q5(1)', side: 'R', dir: 'out' },
+      { id: 'Q6', label: 'Q6(5)', side: 'R', dir: 'out' }, { id: 'Q7', label: 'Q7(6)', side: 'R', dir: 'out' },
+      { id: 'CO', label: 'CO(12)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ step: 0, prevClk: 0 }),
+    eval(i, st, clkPulse) {
+      const rst = phPrBit(i.RST, 0), inh = phPrBit(i.EN, 0);
+      const hasClkIn = i.CLK !== undefined;
+      const clk = clkPulse ? 1 : (hasClkIn ? phPrBit(i.CLK, 0) : (st.prevClk || 0));
+      const rising = clkPulse || (hasClkIn && clk === 1 && st.prevClk === 0);
+      if (clkPulse) st.prevClk = 0;
+      else if (hasClkIn) st.prevClk = clk;
+      if (rst === 1) st.step = 0;
+      else if (rising && inh === 0) st.step = ((st.step || 0) + 1) % 10;
+      const s = st.step || 0;
+      const out = { Q0: 0, Q1: 0, Q2: 0, Q3: 0, Q4: 0, Q5: 0, Q6: 0, Q7: 0, CO: s < 5 ? 1 : 0 };
+      if (s <= 7) out[`Q${s}`] = 1;
+      return { outputs: out, note: `Bước Q${s} (0–9)` };
+    }
+  },
   NE555: {
     code: 'NE555', label: 'Timer / Debounce', kind: 'mixed', domain: 'both', w: 132, h: 108,
     pins: [
@@ -678,6 +933,149 @@ const PH_PROTEUS_MODELS = {
       const warn = (vin < -0.3 || vin > 5.3) ? 'CẢNH BÁO: CD4066 không chịu ±12V! Phải dùng DG412DJ.' : '';
       return { outputs: { OUT: on ? phPrClamp(vin, 0, 5) : 'Z' }, note: on ? `ĐÓNG (${phPrClamp(vin, 0, 5).toFixed(1)}V)` : 'HỞ (Hi-Z)', warn };
     }
+  },
+  // ---------- EXTRA ANALOG & MIXED-SIGNAL ICs (SANDBOX LIBRARY) ----------
+  LM358: {
+    code: 'LM358', label: 'Dual Op-Amp (Nguồn đơn 0..12V)', kind: 'analog', domain: 'analog', w: 154, h: 112,
+    pins: [
+      { id: 'VP', label: 'IN+(3)', side: 'L', dir: 'in' }, { id: 'VN', label: 'IN-(2)', side: 'L', dir: 'in' },
+      { id: 'OUT', label: 'OUT(1)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ mode: 'noninv', gain: 2.0, vcc: 12.0 }),
+    eval(i, st) {
+      const vp = phPrVolt(i.VP, 0), vn = phPrVolt(i.VN, 0);
+      const gain = phPrClamp(Number(st.gain ?? 2.0), 0.5, 10.0);
+      const railHi = Math.max(3.5, Number(st.vcc ?? 12.0) - 1.5);
+      let raw = vp * gain;
+      let lbl = `×${gain.toFixed(1)}`;
+      if (st.mode === 'inv') { raw = -vn * gain; lbl = `−${gain.toFixed(1)}×`; }
+      else if (st.mode === 'buf') { raw = vp; lbl = '1× Đệm'; }
+      else if (st.mode === 'diff') { raw = (vp - vn) * gain; lbl = `Δ×${gain.toFixed(1)}`; }
+      const out = phPrClamp(raw, 0, railHi);
+      const warn = raw < -0.1 ? 'LM358 nguồn đơn (0..Vcc) cắt phần âm về 0V!' : (raw > railHi + 0.05 ? `Bão hòa trên LM358 (+${railHi.toFixed(1)}V)!` : '');
+      return { outputs: { OUT: out }, note: `${lbl} = +${out.toFixed(2)}V`, warn };
+    }
+  },
+  LM741: {
+    code: 'LM741', label: 'Classic Op-Amp (±12V)', kind: 'analog', domain: 'analog', w: 150, h: 112,
+    pins: [
+      { id: 'VP', label: 'IN+(3)', side: 'L', dir: 'in' }, { id: 'VN', label: 'IN-(2)', side: 'L', dir: 'in' },
+      { id: 'OUT', label: 'OUT(6)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ gain: 2.0, openLoop: false }),
+    eval(i, st) {
+      const vp = phPrVolt(i.VP, 0), vn = phPrVolt(i.VN, 0);
+      const gain = st.openLoop ? 1000 : phPrClamp(Number(st.gain ?? 2.0), 0.5, 20.0);
+      const raw = (vp - vn) * gain;
+      const out = phPrClamp(raw, -11.5, 11.5);
+      const warn = (!st.openLoop && Math.abs(raw) > 11.5) ? '⚠️ Bão hòa LM741 ±11.5V!' : '';
+      return { outputs: { OUT: out }, note: `${st.openLoop ? 'OL' : `G=${gain.toFixed(1)}`} → ${out >= 0 ? '+' : ''}${out.toFixed(2)}V`, warn };
+    }
+  },
+  LM324: {
+    code: 'LM324', label: 'Quad Op-Amp (Chỉnh lưu / TB)', kind: 'analog', domain: 'analog', w: 152, h: 112,
+    pins: [
+      { id: 'V1', label: 'IN1(3)', side: 'L', dir: 'in' }, { id: 'V2', label: 'IN2(2)', side: 'L', dir: 'in' },
+      { id: 'OUT', label: 'OUT(1)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ mode: 'rect' }),
+    eval(i, st) {
+      const v1 = phPrVolt(i.V1, 0), v2 = phPrVolt(i.V2, 0);
+      let out = 0, lbl = 'Rect';
+      if (st.mode === 'avg') { out = phPrClamp((v1 + v2) / 2, 0, 10.5); lbl = 'Avg'; }
+      else if (st.mode === 'sub') { out = phPrClamp(v1 - v2, 0, 10.5); lbl = 'V1−V2'; }
+      else { out = phPrClamp(Math.max(0, v1), 0, 10.5); lbl = 'Rect+'; }
+      return { outputs: { OUT: out }, note: `${lbl} = +${out.toFixed(2)}V` };
+    }
+  },
+  LM393: {
+    code: 'LM393', label: 'Dual Comparator (Open-Collector)', kind: 'mixed', domain: 'analog', analogOut: true, w: 150, h: 108,
+    pins: [
+      { id: 'VP', label: 'IN+(3)', side: 'L', dir: 'in' }, { id: 'VN', label: 'IN-(2)', side: 'L', dir: 'in' },
+      { id: 'OUT', label: 'OUT(1)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i, st) {
+      const vp = phPrVolt(i.VP, 0), vn = phPrVolt(i.VN, 0);
+      const high = vp >= vn;
+      if (!high) return { outputs: { OUT: 0.0 }, note: '0V (Open-Coll LOW)' };
+      if (st._extPullUp) return { outputs: { OUT: 'Z' }, note: '+5V (R_PU kéo lên)' };
+      return { outputs: { OUT: 'Z' }, note: 'Hi-Z (Thiếu R_PU!)', warn: 'CẠM BẪY: LM393 cực thu hở (Open-Collector) — hãy nối R_PU vào chân OUT!' };
+    }
+  },
+  LM7805: {
+    code: 'LM7805', label: 'Ổn áp tuyến tính +5V (TO-220)', kind: 'analog', domain: 'analog', analogOut: true, w: 144, h: 86,
+    pins: [
+      { id: 'VIN', label: 'Vin(1)', side: 'L', dir: 'in' },
+      { id: 'VOUT', label: '+5V(3)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i) {
+      if (i.VIN === undefined || i.VIN === 'Z') return { outputs: { VOUT: 0.0 }, note: 'Chưa cấp Vin (≥7V)' };
+      const vin = phPrVolt(i.VIN, 0);
+      if (vin < -0.2) return { outputs: { VOUT: 0.0 }, note: '⚠️ ĐẢO CỰC!', warn: 'NGUY HIỂM: Cấp điện áp âm vào LM7805 (cháy ổn áp)!' };
+      if (vin < 7.0) {
+        const drop = Math.max(0, vin - 2.0);
+        return { outputs: { VOUT: drop }, note: `Dropout: +${drop.toFixed(2)}V`, warn: `LM7805 thiếu áp đầu vào (${vin.toFixed(1)}V < 7.0V dropout)!` };
+      }
+      return { outputs: { VOUT: 5.0 }, note: '+5.00V (Ổn áp chuẩn)' };
+    }
+  },
+  LM317: {
+    code: 'LM317', label: 'Ổn áp chỉnh áp 1.25–10V', kind: 'analog', domain: 'analog', analogOut: true, w: 146, h: 88,
+    pins: [
+      { id: 'VIN', label: 'Vin(3)', side: 'L', dir: 'in' },
+      { id: 'VOUT', label: 'Vout(2)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({ vset: 3.3 }),
+    eval(i, st) {
+      const vset = phPrClamp(Number(st.vset ?? 3.3), 1.25, 10.0);
+      if (i.VIN === undefined || i.VIN === 'Z') return { outputs: { VOUT: 0.0 }, note: `Đặt ${vset.toFixed(2)}V (cần Vin)` };
+      const vin = phPrVolt(i.VIN, 0);
+      if (vin < -0.2) return { outputs: { VOUT: 0.0 }, note: '⚠️ ĐẢO CỰC!', warn: 'NGUY HIỂM: Điện áp âm vào LM317!' };
+      const maxOut = Math.max(0, vin - 2.0);
+      const out = Math.min(vset, maxOut);
+      const warn = vin < vset + 2.0 ? `LM317 bị Dropout: cần Vin ≥ ${(vset + 2.0).toFixed(1)}V để đạt +${vset.toFixed(2)}V!` : '';
+      return { outputs: { VOUT: out }, note: `+${out.toFixed(2)}V (đặt ${vset.toFixed(1)}V)`, warn };
+    }
+  },
+  DAC0808: {
+    code: 'DAC0808', label: 'DAC 4-Bit R-2R (Số → Tương tự)', kind: 'mixed', domain: 'both', analogOut: true, w: 154, h: 152,
+    pins: [
+      { id: 'D0', label: 'D0(5)', side: 'L', dir: 'in' }, { id: 'D1', label: 'D1(6)', side: 'L', dir: 'in' },
+      { id: 'D2', label: 'D2(7)', side: 'L', dir: 'in' }, { id: 'D3', label: 'D3(8)', side: 'L', dir: 'in' },
+      { id: 'VREF', label: 'Vref(14)', side: 'L', dir: 'in' },
+      { id: 'VOUT', label: 'Vout(4)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i) {
+      const code = (phPrBit(i.D0) | (phPrBit(i.D1) << 1) | (phPrBit(i.D2) << 2) | (phPrBit(i.D3) << 3)) & 0x0F;
+      const hasRef = i.VREF !== undefined && i.VREF !== 'Z' && i.VREF !== 'ERR';
+      const vref = hasRef ? phPrClamp(phPrVolt(i.VREF, 5.0), -12, 12) : 5.0;
+      const vout = phPrClamp((code / 15.0) * vref, -12, 12);
+      return { outputs: { VOUT: vout }, note: `${code}/15 → ${vout >= 0 ? '+' : ''}${vout.toFixed(2)}V` };
+    }
+  },
+  ADC0804: {
+    code: 'ADC0804', label: 'ADC 4-Bit (Tương tự → Số)', kind: 'mixed', domain: 'both', w: 154, h: 146,
+    pins: [
+      { id: 'VIN', label: 'Vin(6)', side: 'L', dir: 'in' }, { id: 'VREF', label: 'Vref(9)', side: 'L', dir: 'in' },
+      { id: 'D0', label: 'D0(18)', side: 'R', dir: 'out' }, { id: 'D1', label: 'D1(17)', side: 'R', dir: 'out' },
+      { id: 'D2', label: 'D2(16)', side: 'R', dir: 'out' }, { id: 'D3', label: 'D3(15)', side: 'R', dir: 'out' }
+    ],
+    initState: () => ({}),
+    eval(i) {
+      const hasRef = i.VREF !== undefined && i.VREF !== 'Z' && i.VREF !== 'ERR';
+      const vref = Math.max(0.5, hasRef ? phPrVolt(i.VREF, 5.0) : 5.0);
+      const vin = phPrVolt(i.VIN, 0);
+      const ratio = Math.max(0, Math.min(1, vin / vref));
+      const code = Math.round(ratio * 15) & 0x0F;
+      const warn = vin > vref + 0.3 || vin < -0.3 ? `ADC0804 bão hòa ngoài [0..${vref.toFixed(1)}V]!` : '';
+      return {
+        outputs: { D0: code & 1, D1: (code >> 1) & 1, D2: (code >> 2) & 1, D3: (code >> 3) & 1 },
+        note: `0x${code.toString(16).toUpperCase()} (${code}/15)`, warn
+      };
+    }
   }
 };
 
@@ -776,7 +1174,8 @@ function phProteusIcBenchAction(action, pinId, val) {
     phProteusRefreshIcBench();
   } else if (action === 'sendToProteus') {
     phProteusAddNode(st.icId, true);
-    if (typeof phSelectSimSubMode === 'function') phSelectSimSubMode('proteus');
+    if (typeof switchWorkspaceApp === 'function') switchWorkspaceApp('proteus');
+    else if (typeof phSelectSimSubMode === 'function') phSelectSimSubMode('proteus');
   }
 }
 
@@ -1341,6 +1740,51 @@ const PH_PROTEUS_PRESETS = {
       { id: 'w6', from: { nodeId: 'uCmp', pinId: 'OUT' }, to: { nodeId: 'ledOut', pinId: 'IN' } },
       { id: 'w7', from: { nodeId: 'v12p', pinId: 'OUT' }, to: { nodeId: 'dmm12', pinId: 'VIN' } }
     ]
+  },
+  dig_dac_staircase: {
+    proj: 'sap1_8bit', cat: 'digital', name: '11. Đếm 74LS161 → DAC0808 → Sóng Bậc Thang (Scope)',
+    nodes: [
+      { id: 'clk', type: 'CLOCK_GEN', x: 30, y: 75, state: { val: 0, pulses: 0 } },
+      { id: 'vcc12', type: 'VCC_12V', x: 30, y: 175, state: {} },
+      { id: 'uCnt', type: '74LS161', x: 200, y: 40, state: { q: 0, prevClk: 0 } },
+      { id: 'uDac', type: 'DAC0808', x: 420, y: 65, state: {} },
+      { id: 'uSc', type: 'SCOPE_MINI', x: 650, y: 45, state: { samples: [], last: 0, hiZ: false } },
+      { id: 'uDmm', type: 'VOLTMETER', x: 665, y: 175, state: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { nodeId: 'clk', pinId: 'CLK' }, to: { nodeId: 'uCnt', pinId: 'CLK' } },
+      { id: 'w2', from: { nodeId: 'uCnt', pinId: 'Q0' }, to: { nodeId: 'uDac', pinId: 'D0' } },
+      { id: 'w3', from: { nodeId: 'uCnt', pinId: 'Q1' }, to: { nodeId: 'uDac', pinId: 'D1' } },
+      { id: 'w4', from: { nodeId: 'uCnt', pinId: 'Q2' }, to: { nodeId: 'uDac', pinId: 'D2' } },
+      { id: 'w5', from: { nodeId: 'uCnt', pinId: 'Q3' }, to: { nodeId: 'uDac', pinId: 'D3' } },
+      { id: 'w6', from: { nodeId: 'vcc12', pinId: 'OUT' }, to: { nodeId: 'uDac', pinId: 'VREF' } },
+      { id: 'w7', from: { nodeId: 'uDac', pinId: 'VOUT' }, to: { nodeId: 'uSc', pinId: 'VIN' } },
+      { id: 'w8', from: { nodeId: 'uDac', pinId: 'VOUT' }, to: { nodeId: 'uDmm', pinId: 'VIN' } }
+    ]
+  },
+  ana_adc_hex: {
+    proj: 'analog_comp', cat: 'analog', name: '11. Ổn áp LM7805 → ADC0804 → Hex & LED 7 Đoạn 74LS47',
+    nodes: [
+      { id: 'v12', type: 'VCC_12V', x: 25, y: 200, state: {} },
+      { id: 'u7805', type: 'LM7805', x: 170, y: 195, state: {} },
+      { id: 'vPot', type: 'DC_SOURCE', x: 25, y: 70, state: { v: 3.0 } },
+      { id: 'uAdc', type: 'ADC0804', x: 365, y: 75, state: {} },
+      { id: 'uHex', type: 'HEX_DISPLAY', x: 600, y: 40, state: {} },
+      { id: 'u47', type: '74LS47', x: 600, y: 185, state: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { nodeId: 'v12', pinId: 'OUT' }, to: { nodeId: 'u7805', pinId: 'VIN' } },
+      { id: 'w2', from: { nodeId: 'u7805', pinId: 'VOUT' }, to: { nodeId: 'uAdc', pinId: 'VREF' } },
+      { id: 'w3', from: { nodeId: 'vPot', pinId: 'VOUT' }, to: { nodeId: 'uAdc', pinId: 'VIN' } },
+      { id: 'w4', from: { nodeId: 'uAdc', pinId: 'D0' }, to: { nodeId: 'uHex', pinId: 'D0' } },
+      { id: 'w5', from: { nodeId: 'uAdc', pinId: 'D1' }, to: { nodeId: 'uHex', pinId: 'D1' } },
+      { id: 'w6', from: { nodeId: 'uAdc', pinId: 'D2' }, to: { nodeId: 'uHex', pinId: 'D2' } },
+      { id: 'w7', from: { nodeId: 'uAdc', pinId: 'D3' }, to: { nodeId: 'uHex', pinId: 'D3' } },
+      { id: 'w8', from: { nodeId: 'uAdc', pinId: 'D0' }, to: { nodeId: 'u47', pinId: 'A0' } },
+      { id: 'w9', from: { nodeId: 'uAdc', pinId: 'D1' }, to: { nodeId: 'u47', pinId: 'A1' } },
+      { id: 'w10', from: { nodeId: 'uAdc', pinId: 'D2' }, to: { nodeId: 'u47', pinId: 'A2' } },
+      { id: 'w11', from: { nodeId: 'uAdc', pinId: 'D3' }, to: { nodeId: 'u47', pinId: 'A3' } }
+    ]
   }
 };
 
@@ -1372,7 +1816,7 @@ const PH_PR_BASE_W = 1020;
 const PH_PR_BASE_H = 520;
 let phProteusLibCat = 'all'; // 'all' | 'io' | 'digital' | 'analog'
 let phProteusLibQuery = '';
-let phProteusPresetCat = 'auto'; // 'auto' | 'digital' | 'analog' | 'all'
+let phProteusPresetCat = 'all'; // 'all' | 'digital' | 'analog'
 let phProteusToolMode = 'select'; // 'select' | 'pan'
 let phProteusWireStyle = 'curve'; // 'curve' | 'ortho'
 try {
@@ -1401,7 +1845,7 @@ function phProteusDraftKey(pid) {
 }
 
 function phProteusSaveDraftNow(projId, circuit) {
-  const pid = projId || (typeof phActiveProjectId !== 'undefined' ? phActiveProjectId : 'sap1_8bit');
+  const pid = phProteusActiveId(projId);
   const c = circuit || phProteusCircuits[pid];
   if (!c) return;
   try {
@@ -1425,7 +1869,7 @@ function phProteusSaveDraftNow(projId, circuit) {
 }
 
 function phProteusScheduleDraftSave(projId, circuit) {
-  const pid = projId || (typeof phActiveProjectId !== 'undefined' ? phActiveProjectId : 'sap1_8bit');
+  const pid = phProteusActiveId(projId);
   const c = circuit || phProteusCircuits[pid];
   if (!c) return;
   c._hasDraft = true;
@@ -1451,7 +1895,7 @@ function phProteusFlushDraftSave() {
 }
 
 function phProteusClearDraft(projId) {
-  const pid = projId || (typeof phActiveProjectId !== 'undefined' ? phActiveProjectId : 'sap1_8bit');
+  const pid = phProteusActiveId(projId);
   if (_phPrPendingDraftPid === pid) {
     if (_phPrDraftTimer !== null) clearTimeout(_phPrDraftTimer);
     _phPrDraftTimer = null;
@@ -1459,8 +1903,14 @@ function phProteusClearDraft(projId) {
   }
   try {
     if (typeof localStorage !== 'undefined') {
-      if (typeof localStorage.removeItem === 'function') localStorage.removeItem(phProteusDraftKey(pid));
-      else localStorage.setItem(phProteusDraftKey(pid), '');
+      const keysToClear = [phProteusDraftKey(pid)];
+      if (pid === 'sandbox') {
+        keysToClear.push(phProteusDraftKey('sap1_8bit'), phProteusDraftKey('analog_comp'));
+      }
+      keysToClear.forEach(k => {
+        if (typeof localStorage.removeItem === 'function') localStorage.removeItem(k);
+        else localStorage.setItem(k, '');
+      });
     }
   } catch (_) {}
   if (phProteusCircuits[pid]) {
@@ -1472,10 +1922,27 @@ function phProteusClearDraft(projId) {
 function phProteusLoadDraft(pid) {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(phProteusDraftKey(pid));
-    if (!raw || !raw.trim()) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.wires)) return null;
+    const parseDraft = (key) => {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw || !raw.trim()) return null;
+        const p = JSON.parse(raw);
+        if (!p || !Array.isArray(p.nodes) || !Array.isArray(p.wires)) return null;
+        return p;
+      } catch (_) {
+        return null;
+      }
+    };
+    let parsed = parseDraft(phProteusDraftKey(pid));
+    if (!parsed && pid === 'sandbox') {
+      const legacyCandidates = [
+        parseDraft(phProteusDraftKey('sap1_8bit')),
+        parseDraft(phProteusDraftKey('analog_comp'))
+      ].filter(Boolean);
+      legacyCandidates.sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
+      parsed = legacyCandidates[0] || null;
+    }
+    if (!parsed) return null;
     const { nodes, wires } = phProteusSanitizeImportedCircuit(parsed);
     const c = phProteusClonePreset(pid === 'analog_comp' ? 'ana_mul' : 'sap1_addsub');
     c.presetKey = typeof parsed.presetKey === 'string' ? parsed.presetKey : 'custom';
@@ -1545,15 +2012,46 @@ function phProteusSetSelection(c, ids) {
 }
 
 function phProteusStopAutoClock() {
+  const wasRunning = _phProteusClkTimer !== null || Object.values(phProteusCircuits).some(c => c && c.autoClk);
   if (_phProteusClkTimer !== null) {
     clearInterval(_phProteusClkTimer);
     _phProteusClkTimer = null;
   }
   Object.values(phProteusCircuits).forEach(c => { c.autoClk = false; });
+  if (wasRunning && typeof document !== 'undefined') {
+    const actMount = document.getElementById('phPrActionBarMount');
+    if (actMount) actMount.innerHTML = phProteusRenderActionBarHtml(phProteusGetCircuit());
+  }
+}
+
+function phProteusResetSessionCache() {
+  phProteusStopAutoClock();
+  phProteusCancelActiveGesture();
+  if (_phPrDraftTimer !== null) {
+    clearTimeout(_phPrDraftTimer);
+    _phPrDraftTimer = null;
+  }
+  _phPrPendingDraftPid = null;
+  Object.keys(phProteusCircuits).forEach(k => { delete phProteusCircuits[k]; });
+  try {
+    if (typeof localStorage !== 'undefined') {
+      [
+        'ee_ph_proteus_sandbox', 'ee_ph_proteus_sap1_8bit', 'ee_ph_proteus_analog_comp',
+        'ee_ph_proteus_draft_sandbox', 'ee_ph_proteus_draft_sap1_8bit', 'ee_ph_proteus_draft_analog_comp'
+      ].forEach(k => {
+        if (typeof localStorage.removeItem === 'function') localStorage.removeItem(k);
+        else localStorage.setItem(k, '');
+      });
+    }
+  } catch (_) {}
+}
+
+function phProteusActiveId(projId) {
+  return projId || 'sandbox';
 }
 
 function phProteusGetCircuit(projId) {
-  const pid = projId || (typeof phActiveProjectId !== 'undefined' ? phActiveProjectId : 'sap1_8bit');
+  const pid = phProteusActiveId(projId);
   if (!phProteusCircuits[pid]) {
     phProteusCircuits[pid] = phProteusLoadDraft(pid) || phProteusClonePreset(pid === 'analog_comp' ? 'ana_mul' : 'sap1_addsub');
   }
@@ -1725,10 +2223,15 @@ function phProteusBindKeyboardOnce() {
   if (_phProteusKeyBound || typeof document === 'undefined') return;
   _phProteusKeyBound = true;
   document.addEventListener('keydown', (e) => {
-    if (typeof blCurrentApp !== 'undefined' && blCurrentApp !== 'projects') return;
-    if (typeof phSubTab === 'undefined' || phSubTab !== 'sim' || typeof phSimSubMode === 'undefined' || phSimSubMode !== 'proteus') return;
-    const viewEl = document.getElementById('projectsAppView');
-    if (viewEl && viewEl.classList && viewEl.classList.contains('hidden')) return;
+    const protView = document.getElementById('proteusAppView');
+    const inStandalone = (typeof blCurrentApp !== 'undefined' && blCurrentApp === 'proteus')
+      && (!protView || !protView.classList || !protView.classList.contains('hidden'));
+    const projView = document.getElementById('projectsAppView');
+    const inLegacySim = (typeof blCurrentApp !== 'undefined' && blCurrentApp === 'projects')
+      && typeof phSubTab !== 'undefined' && phSubTab === 'sim'
+      && typeof phSimSubMode !== 'undefined' && phSimSubMode === 'proteus'
+      && (!projView || !projView.classList || !projView.classList.contains('hidden'));
+    if (typeof blCurrentApp !== 'undefined' && !inStandalone && !inLegacySim) return;
     if (!document.getElementById('phProteusSvg')) return;
     const activeTag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
     const targetTag = (e.target && e.target.tagName || '').toUpperCase();
@@ -1891,9 +2394,9 @@ function phProteusSolveCircuit(circuit, clockPulse = false) {
     });
   });
 
-  // Detect external weak pull-up resistors attached to LM311 open-collector OUT pin
+  // Detect external weak pull-up resistors attached to open-collector comparator OUT pins (LM311 / LM393)
   circuit.nodes.forEach(n => {
-    if (n.type === 'LM311') {
+    if (n.type === 'LM311' || n.type === 'LM393') {
       const outNet = nets[find(keyOf(n.id, 'OUT'))] || [];
       n.state._extPullUp = outNet.some(mem => mem.dir === 'out' && mem.rail === 'pullup');
     }
@@ -1921,7 +2424,7 @@ function phProteusSolveCircuit(circuit, clockPulse = false) {
     });
   }
 
-  const STATEFUL_RECEIVER_TYPES = new Set(['74LS161', '74LS173', '74LS195', '6264', 'NE555', 'SCOPE_MINI']);
+  const STATEFUL_RECEIVER_TYPES = new Set(['74LS161', '74LS173', '74LS195', '74LS74', '74LS76', '74LS90', '74LS595', 'CD4017', '6264', 'NE555', 'SCOPE_MINI']);
   const nodeNotes = {};
   const nodeWarns = {};
   const driverVals = {};
@@ -2168,7 +2671,7 @@ function phProteusFormatVal(val, meta) {
 // ---------- Proteus UI Actions ----------
 function phProteusLoadPreset(key) {
   phProteusStopAutoClock();
-  const pid = typeof phActiveProjectId !== 'undefined' ? phActiveProjectId : 'sap1_8bit';
+  const pid = phProteusActiveId();
   const prev = phProteusGetCircuit(pid);
   const next = phProteusClonePreset(key);
   next.undoStack = Array.isArray(prev.undoStack) ? prev.undoStack.slice(-19) : [];
@@ -2234,7 +2737,7 @@ function phProteusAppendPreset(key) {
 }
 
 function phProteusAddNode(type, silent) {
-  const pid = typeof phActiveProjectId !== 'undefined' ? phActiveProjectId : 'sap1_8bit';
+  const pid = phProteusActiveId();
   const c = phProteusGetCircuit(pid);
   const m = PH_PROTEUS_MODELS[type];
   if (!m) return;
@@ -2569,8 +3072,65 @@ function phProteusInspectorAction(nodeId, key, val) {
     phProteusRefreshLive(false, false);
     return;
   }
+  if (key === 'lm358Mode') {
+    node.state.mode = val;
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'lm358Gain') {
+    node.state.gain = phPrClamp(Number(val), 0.5, 10.0);
+    const lbl = document.getElementById('phPrInspGainVal');
+    if (lbl) lbl.textContent = `${node.state.gain.toFixed(1)}×`;
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, true);
+    return;
+  }
+  if (key === 'lm358Vcc') {
+    node.state.vcc = Number(val) === 5 ? 5.0 : 12.0;
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'lm741Gain') {
+    node.state.gain = phPrClamp(Number(val), 0.5, 20.0);
+    const lbl = document.getElementById('phPrInsp741GainVal');
+    if (lbl) lbl.textContent = `${node.state.gain.toFixed(1)}×`;
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, true);
+    return;
+  }
+  if (key === 'lm741OpenLoop') {
+    node.state.openLoop = !node.state.openLoop;
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'lm324Mode') {
+    node.state.mode = val;
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'lm317Vset') {
+    node.state.vset = phPrClamp(Math.round(Number(val) * 20) / 20, 1.25, 10.0);
+    const lbl = document.getElementById('phPrInsp317Val');
+    if (lbl) lbl.textContent = `+${node.state.vset.toFixed(2)}V`;
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, true);
+    return;
+  }
+  if (key === 'lm317Preset') {
+    node.state.vset = phPrClamp(Number(val), 1.25, 10.0);
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false, false);
+    return;
+  }
   if (key === 'resetReg') {
-    node.state.q = 0;
+    if ('q' in node.state) node.state.q = 0;
+    if ('step' in node.state) node.state.step = 0;
+    if ('shift' in node.state) node.state.shift = 0;
+    if ('latch' in node.state) node.state.latch = 0;
     phProteusScheduleDraftSave(null, c);
     phProteusRefreshLive(false, false);
     return;
@@ -2649,7 +3209,7 @@ function phProteusSanitizeImportedCircuit(parsed) {
 }
 
 function phProteusToolbarAction(action) {
-  const pid = typeof phActiveProjectId !== 'undefined' ? phActiveProjectId : 'sap1_8bit';
+  const pid = phProteusActiveId();
   const c = phProteusGetCircuit(pid);
   if (action === 'pulseAll') {
     phProteusSolveCircuit(c, true);
@@ -2727,12 +3287,26 @@ function phProteusToolbarAction(action) {
     phProteusRefreshLive(false);
     return;
   } else if (action === 'save') {
-    const payload = { nodes: JSON.parse(JSON.stringify(c.nodes)), wires: JSON.parse(JSON.stringify(c.wires)), view: { ...phProteusEnsureView(c) } };
+    const payload = {
+      nodes: JSON.parse(JSON.stringify(c.nodes)),
+      wires: JSON.parse(JSON.stringify(c.wires)),
+      view: { ...phProteusEnsureView(c) },
+      savedAt: Date.now()
+    };
     try { localStorage.setItem(`ee_ph_proteus_${pid}`, JSON.stringify(payload)); } catch (_) {}
-    if (typeof phGetProjectState === 'function') {
+    if (pid === 'sandbox') {
+      if (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState && typeof projectWorkspaceState === 'object') {
+        projectWorkspaceState.proteusSandbox = JSON.parse(JSON.stringify(payload));
+        if (typeof phPersistState === 'function') phPersistState(false);
+      } else if (typeof window !== 'undefined') {
+        window.projectWorkspaceState = window.projectWorkspaceState || {};
+        window.projectWorkspaceState.proteusSandbox = JSON.parse(JSON.stringify(payload));
+        if (typeof phPersistState === 'function') phPersistState(false);
+      }
+    } else if (typeof phGetProjectState === 'function') {
       const pSt = phGetProjectState(pid);
       if (pSt) {
-        pSt.savedProteus = payload;
+        pSt.savedProteus = JSON.parse(JSON.stringify(payload));
         if (typeof phPersistState === 'function') phPersistState(false);
       }
     }
@@ -2740,12 +3314,47 @@ function phProteusToolbarAction(action) {
     return;
   } else if (action === 'loadSaved') {
     try {
-      const pSt = typeof phGetProjectState === 'function' ? phGetProjectState(pid) : null;
-      let parsed = pSt && pSt.savedProteus && Array.isArray(pSt.savedProteus.nodes) ? JSON.parse(JSON.stringify(pSt.savedProteus)) : null;
-      if (!parsed) {
-        const raw = localStorage.getItem(`ee_ph_proteus_${pid}`);
-        if (raw) parsed = JSON.parse(raw);
+      const wsState = (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState && typeof projectWorkspaceState === 'object')
+        ? projectWorkspaceState
+        : (typeof window !== 'undefined' && window.projectWorkspaceState && typeof window.projectWorkspaceState === 'object' ? window.projectWorkspaceState : null);
+      const isValidSaved = (obj) => !!(obj && Array.isArray(obj.nodes) && Array.isArray(obj.wires));
+      const parseLocalKey = (k) => {
+        try {
+          const raw = localStorage.getItem(k);
+          if (!raw) return null;
+          const p = JSON.parse(raw);
+          return isValidSaved(p) ? p : null;
+        } catch (_) { return null; }
+      };
+      const pickBest = (candidates) => {
+        const valid = candidates.filter(x => x && isValidSaved(x.data));
+        if (!valid.length) return null;
+        valid.sort((a, b) => {
+          const dt = (Number(b.data.savedAt) || 0) - (Number(a.data.savedAt) || 0);
+          if (dt !== 0) return dt;
+          return (b.preferCloud ? 1 : 0) - (a.preferCloud ? 1 : 0);
+        });
+        return JSON.parse(JSON.stringify(valid[0].data));
+      };
+
+      const cloudPrimary = pid === 'sandbox'
+        ? (wsState && isValidSaved(wsState.proteusSandbox) ? wsState.proteusSandbox : null)
+        : (typeof phGetProjectState === 'function' ? (phGetProjectState(pid)?.savedProteus || null) : null);
+      const localPrimary = parseLocalKey(`ee_ph_proteus_${pid}`);
+      let parsed = pickBest([
+        { data: cloudPrimary, preferCloud: true },
+        { data: localPrimary, preferCloud: false }
+      ]);
+
+      if (!parsed && pid === 'sandbox') {
+        parsed = pickBest([
+          { data: wsState?.sap1_8bit?.savedProteus, preferCloud: true },
+          { data: wsState?.analog_comp?.savedProteus, preferCloud: true },
+          { data: parseLocalKey('ee_ph_proteus_sap1_8bit'), preferCloud: false },
+          { data: parseLocalKey('ee_ph_proteus_analog_comp'), preferCloud: false }
+        ]);
       }
+
       if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.wires)) {
         const { nodes: cleanNodes, wires: cleanWires } = phProteusSanitizeImportedCircuit(parsed);
         phProteusPushUndo(c);
@@ -2754,7 +3363,7 @@ function phProteusToolbarAction(action) {
         phProteusScheduleDraftSave(pid, c);
         phProteusNotify(`Đã mở lại mạch đã lưu (${c.nodes.length} khối, ${c.wires.length} dây)!`);
       } else {
-        phProteusNotify('Chưa có mạch đã lưu cho dự án này!');
+        phProteusNotify('Chưa có mạch Mini-Proteus nào được lưu!');
         return;
       }
     } catch (_) {
@@ -3401,6 +4010,20 @@ function phProteusRenderSceneInnerHtml(c) {
       extraUi = `<rect x="${n.x + 8}" y="${n.y + 24}" width="54" height="20" rx="5" fill="#059669" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','pulse')"/><text x="${n.x + 35}" y="${n.y + 38}" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold" pointer-events="none">⚡ CLK↑</text>`;
     } else if (n.type === 'HEX_DISPLAY') {
       extraUi = `<text x="${n.x + m.w - 30}" y="${n.y + 68}" text-anchor="middle" fill="${n.state.err ? '#f87171' : n.state.hiZ ? '#fbbf24' : '#34d399'}" font-size="30" font-family="monospace" font-weight="bold" pointer-events="none">${phPrEsc(n.state.hex || '0')}</text>`;
+    } else if (n.type === '74LS47') {
+      const sm = Number(n.state.segMask ?? 0x3F);
+      const bx = n.x + 64, by = n.y + 62;
+      const segCol = (bit) => (sm & bit) ? '#f43f5e' : '#1e293b';
+      extraUi = `
+        <rect x="${bx - 5}" y="${by - 6}" width="36" height="54" rx="5" fill="#040812" stroke="#1e293b" stroke-width="1" pointer-events="none"/>
+        <line x1="${bx + 4}" y1="${by}" x2="${bx + 22}" y2="${by}" stroke="${segCol(1)}" stroke-width="3.2" stroke-linecap="round" pointer-events="none"/>
+        <line x1="${bx + 24}" y1="${by + 2}" x2="${bx + 24}" y2="${by + 19}" stroke="${segCol(2)}" stroke-width="3.2" stroke-linecap="round" pointer-events="none"/>
+        <line x1="${bx + 24}" y1="${by + 23}" x2="${bx + 24}" y2="${by + 40}" stroke="${segCol(4)}" stroke-width="3.2" stroke-linecap="round" pointer-events="none"/>
+        <line x1="${bx + 4}" y1="${by + 42}" x2="${bx + 22}" y2="${by + 42}" stroke="${segCol(8)}" stroke-width="3.2" stroke-linecap="round" pointer-events="none"/>
+        <line x1="${bx + 2}" y1="${by + 23}" x2="${bx + 2}" y2="${by + 40}" stroke="${segCol(16)}" stroke-width="3.2" stroke-linecap="round" pointer-events="none"/>
+        <line x1="${bx + 2}" y1="${by + 2}" x2="${bx + 2}" y2="${by + 19}" stroke="${segCol(32)}" stroke-width="3.2" stroke-linecap="round" pointer-events="none"/>
+        <line x1="${bx + 4}" y1="${by + 21}" x2="${bx + 22}" y2="${by + 21}" stroke="${segCol(64)}" stroke-width="3.2" stroke-linecap="round" pointer-events="none"/>
+      `;
     } else if (n.type === 'LED_PROBE') {
       const lv = n.state.last;
       const fill = lv === 'ERR' ? '#ef4444' : lv === 'Z' ? '#f59e0b' : (phPrBit(lv) ? '#10b981' : '#1e293b');
@@ -3537,6 +4160,23 @@ function phProteusRenderSvgHtml(c) {
   `;
 }
 
+function phProteusLibSortRank(id, m) {
+  const fixedOrder = [
+    'VCC_5V', 'GND', 'VCC_12V', 'VEE_N12V', 'PULL_UP', 'PULL_DOWN',
+    'INPUT_BIT', 'INPUT_4BIT', 'CLOCK_GEN', 'DC_SOURCE', 'WAVE_GEN',
+    'LED_PROBE', 'HEX_DISPLAY', 'VOLTMETER', 'SCOPE_MINI'
+  ];
+  const fi = fixedOrder.indexOf(id);
+  if (fi >= 0) return [0, fi, id];
+  if (m.kind === 'digital') {
+    const numMatch = id.match(/^74LS(\d+)$/i);
+    if (numMatch) return [1, Number(numMatch[1]), id];
+    if (id.startsWith('CD')) return [2, 0, id];
+    return [3, 0, id]; // 6264 SRAM after 74LS & CD40
+  }
+  return [4, m.kind === 'mixed' ? 1 : 0, id];
+}
+
 function phProteusRenderLibChipsHtml() {
   const q = phProteusLibQuery.trim().toLowerCase();
   const entries = Object.entries(PH_PROTEUS_MODELS).filter(([id, m]) => {
@@ -3547,6 +4187,12 @@ function phProteusRenderLibChipsHtml() {
     if (!catOk) return false;
     if (!q) return true;
     return `${id} ${m.code} ${m.label}`.toLowerCase().includes(q);
+  }).sort(([idA, mA], [idB, mB]) => {
+    const rA = phProteusLibSortRank(idA, mA);
+    const rB = phProteusLibSortRank(idB, mB);
+    if (rA[0] !== rB[0]) return rA[0] - rB[0];
+    if (rA[1] !== rB[1]) return rA[1] - rB[1];
+    return String(rA[2]).localeCompare(String(rB[2]));
   });
   if (!entries.length) return `<span class="text-[11px] text-slate-500">Không tìm thấy linh kiện khớp "${phPrEsc(phProteusLibQuery)}".</span>`;
   return entries.map(([id, m]) => {
@@ -3599,8 +4245,8 @@ function phProteusRenderInspectorHtml(c) {
   const m = PH_PROTEUS_MODELS[n.type];
   if (!m) return '';
   const note = c.nodeNotes[n.id] || '';
-  const bp = typeof phGetBlueprint === 'function' ? phGetBlueprint() : null;
-  const hasPinout = !!(bp && (bp.icProfiles || []).some(ic => ic.id === n.type || ic.code === m.code));
+  const allBps = typeof phGetBlueprints === 'function' ? phGetBlueprints() : (typeof phGetBlueprint === 'function' && phGetBlueprint() ? [phGetBlueprint()] : []);
+  const hasPinout = allBps.some(bp => (bp.icProfiles || []).some(ic => ic.id === n.type || ic.code === m.code));
 
   let controls = '';
   if (n.type === 'DC_SOURCE') {
@@ -3650,8 +4296,55 @@ function phProteusRenderInspectorHtml(c) {
         ${mem.slice(0, 16).map((v, idx) => `<button type="button" onclick="phProteusInspectorAction('${n.id}','sramCell',${idx})" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 font-mono text-[10px] text-sky-300" title="Sửa ô ${idx}">${idx.toString(16).toUpperCase()}:${(v & 0xF).toString(16).toUpperCase()}</button>`).join('')}
       </div>
     `;
-  } else if (['74LS161', '74LS173', '74LS195'].includes(n.type)) {
+  } else if (['74LS161', '74LS173', '74LS195', '74LS74', '74LS76', '74LS90', '74LS595', 'CD4017'].includes(n.type)) {
     controls = `<button type="button" onclick="phProteusInspectorAction('${n.id}','resetReg')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-mono">Reset Q = 0</button>`;
+  } else if (n.type === 'LM358') {
+    const md = n.state.mode || 'noninv';
+    const g = Number(n.state.gain ?? 2.0);
+    const vcc = Number(n.state.vcc ?? 12.0);
+    controls = `
+      <div class="inline-flex rounded bg-slate-900 border border-slate-700 p-0.5">
+        ${[['noninv', 'KĐ +'], ['inv', 'KĐ −'], ['buf', 'Đệm 1×'], ['diff', 'Trừ Δ']].map(([id, lb]) => `<button type="button" onclick="phProteusInspectorAction('${n.id}','lm358Mode','${id}')" class="px-1.5 py-0.5 rounded text-[10px] font-bold ${md === id ? 'bg-violet-600 text-white' : 'text-slate-400'}">${lb}</button>`).join('')}
+      </div>
+      ${md !== 'buf' ? `<label class="flex items-center gap-1 text-slate-300">Gain: <input type="range" min="0.5" max="10" step="0.5" value="${g}" oninput="phProteusInspectorAction('${n.id}','lm358Gain',this.value)" class="w-20 accent-violet-500"><span id="phPrInspGainVal" class="font-mono text-violet-300 w-9">${g.toFixed(1)}×</span></label>` : ''}
+      <div class="inline-flex rounded bg-slate-900 border border-slate-700 p-0.5">
+        ${[5, 12].map(rv => `<button type="button" onclick="phProteusInspectorAction('${n.id}','lm358Vcc',${rv})" class="px-1.5 py-0.5 rounded font-mono text-[10px] ${Math.abs(vcc - rv) < 1 ? 'bg-amber-600 text-white font-bold' : 'text-slate-400'}">Vcc ${rv}V</button>`).join('')}
+      </div>
+    `;
+  } else if (n.type === 'LM741') {
+    const g = Number(n.state.gain ?? 2.0);
+    const ol = !!n.state.openLoop;
+    controls = `
+      <button type="button" onclick="phProteusInspectorAction('${n.id}','lm741OpenLoop')" class="px-2 py-0.5 rounded text-[10px] font-bold border ${ol ? 'bg-amber-600 text-white border-amber-400' : 'bg-slate-800 text-slate-300 border-slate-700'}">${ol ? 'Chế độ: Vòng hở (So sánh)' : 'Chế độ: Khuếch đại kín'}</button>
+      ${!ol ? `<label class="flex items-center gap-1 text-slate-300">Gain: <input type="range" min="0.5" max="20" step="0.5" value="${g}" oninput="phProteusInspectorAction('${n.id}','lm741Gain',this.value)" class="w-20 accent-violet-500"><span id="phPrInsp741GainVal" class="font-mono text-violet-300 w-9">${g.toFixed(1)}×</span></label>` : ''}
+    `;
+  } else if (n.type === 'LM324') {
+    const md = n.state.mode || 'rect';
+    controls = `
+      <div class="inline-flex rounded bg-slate-900 border border-slate-700 p-0.5">
+        ${[['rect', 'Chỉnh lưu +'], ['avg', 'Trung bình'], ['sub', 'Hiệu V1−V2']].map(([id, lb]) => `<button type="button" onclick="phProteusInspectorAction('${n.id}','lm324Mode','${id}')" class="px-2 py-0.5 rounded text-[10px] font-bold ${md === id ? 'bg-violet-600 text-white' : 'text-slate-400'}">${lb}</button>`).join('')}
+      </div>
+    `;
+  } else if (n.type === 'LM317') {
+    const vs = Number(n.state.vset ?? 3.3);
+    controls = `
+      <label class="flex items-center gap-1.5 text-slate-300">
+        <span>Vout đặt:</span>
+        <input type="range" min="1.25" max="10" step="0.05" value="${vs}" oninput="phProteusInspectorAction('${n.id}','lm317Vset',this.value)" class="w-24 accent-amber-500">
+        <span id="phPrInsp317Val" class="font-mono text-amber-300 w-14 font-bold">+${vs.toFixed(2)}V</span>
+      </label>
+      <div class="flex flex-wrap gap-1">
+        ${[1.25, 3.3, 5.0, 9.0].map(pv => `<button type="button" onclick="phProteusInspectorAction('${n.id}','lm317Preset',${pv})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px]">${pv}V</button>`).join('')}
+      </div>
+    `;
+  } else if (n.type === 'LM393') {
+    controls = `<span class="text-[11px] text-amber-300">Cực thu hở (Open-Collector): kéo 0V khi IN+ &lt; IN−, nhả Hi-Z khi IN+ ≥ IN− → nhớ nối thêm <b>R_PU</b> vào chân OUT!</span>`;
+  } else if (n.type === 'LM7805') {
+    controls = `<span class="text-[11px] text-emerald-300">Ổn áp tuyến tính +5.00V: cấp <b>+12V</b> (hoặc ≥7V) vào Vin để ổn áp đủ 5V.</span>`;
+  } else if (n.type === 'DAC0808') {
+    controls = `<span class="text-[11px] text-sky-300">Vout = (D3..D0 / 15) × Vref (mặc định Vref = +5V nếu bỏ trống; nối +12V để dải 0..12V).</span>`;
+  } else if (n.type === 'ADC0804') {
+    controls = `<span class="text-[11px] text-sky-300">Chuyển Vin (0..Vref) thành 4-bit nhị phân D0..D3 (mặc định Vref = +5V).</span>`;
   } else if (n.type === 'VCC_5V') {
     controls = `<span class="text-[11px] text-rose-300">Đường nguồn cố định <b>+5.00V / Logic 1</b> — dùng kéo chân CE2, ~CLR, ~LD, G1 (chập trực tiếp vào GND sẽ báo ngắn mạch).</span>`;
   } else if (n.type === 'GND') {
@@ -3827,22 +4520,35 @@ function phProteusRefreshLive(skipSolve, keepInspector) {
 }
 
 function phProteusRefreshSandbox(skipSolve) {
-  const bp = typeof phGetBlueprint === 'function' ? phGetBlueprint() : null;
-  const mount = document.getElementById('phSimRootMount');
-  if (!mount || !bp) return;
-  const c = phProteusGetCircuit(bp.id);
+  const mount = document.getElementById('phProteusRootMount') || document.getElementById('phSimRootMount');
+  if (!mount) return;
+  const c = phProteusGetCircuit();
   if (!skipSolve) phProteusSolveCircuit(c, false);
+  const bp = typeof phGetBlueprint === 'function' ? phGetBlueprint() : null;
   mount.innerHTML = phRenderProteusSandbox(bp, true);
   if (typeof lucide !== 'undefined') lucide.createIcons();
   phProteusAttachSvgEvents();
 }
 
+function renderProteusWorkspace() {
+  const view = document.getElementById('proteusAppView');
+  if (!view) return;
+  const badge = document.getElementById('prHeaderBadge');
+  if (badge) badge.textContent = String(Object.keys(PH_PROTEUS_MODELS).length);
+  const c = phProteusGetCircuit();
+  phProteusSolveCircuit(c, false);
+  const bp = typeof phGetBlueprint === 'function' ? phGetBlueprint() : null;
+  view.innerHTML = `<div id="phProteusRootMount">${phRenderProteusSandbox(bp, true)}</div>`;
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+  phProteusMountSandbox();
+}
+
 function phRenderProteusSandbox(bp, alreadySolved) {
   phProteusBindKeyboardOnce();
-  const c = phProteusGetCircuit(bp.id);
+  const c = phProteusGetCircuit();
   const v = phProteusEnsureView(c);
   if (!alreadySolved) phProteusSolveCircuit(c, false);
-  const isSap = bp.id === 'sap1_8bit';
+  const isSap = !bp || bp.id === 'sap1_8bit';
   const activePresetCat = phProteusPresetCat === 'auto' ? (isSap ? 'digital' : 'analog') : phProteusPresetCat;
   const allPresets = Object.entries(PH_PROTEUS_PRESETS);
   const digPresetCount = allPresets.filter(([, p]) => (p.cat || (p.proj === 'analog_comp' ? 'analog' : 'digital')) === 'digital').length;

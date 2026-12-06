@@ -301,6 +301,11 @@
           <span>Dự Án Lab</span>
           <span id="phHeaderBadge" class="inline-flex items-center text-[10px] px-1.5 py-0.2 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30 font-mono">2</span>
         </button>
+        <button id="appSwitchBtn_proteus" onclick="switchWorkspaceApp('proteus')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white">
+          <i data-lucide="circuit-board" class="w-3.5 h-3.5 text-sky-400"></i>
+          <span>Mini-Proteus</span>
+          <span id="prHeaderBadge" class="inline-flex items-center text-[10px] px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-mono">56</span>
+        </button>
         <button id="appSwitchBtn_bedlight" onclick="switchWorkspaceApp('bedlight')" class="hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white">
           <i data-lucide="lamp-desk" class="w-3.5 h-3.5 text-cyan-400"></i>
           <span>Bedlight &amp; FFT</span>
@@ -423,6 +428,9 @@
 
   <!-- ================= VIEW DỰ ÁN LAB (SAP-1 8-BIT & ANALOG COMPUTER) ================= -->
   <section id="projectsAppView" class="hidden max-w-6xl mx-auto px-4 mt-4 pb-10"></section>
+
+  <!-- ================= VIEW MINI-PROTEUS CIRCUIT SANDBOX ĐỘC LẬP ================= -->
+  <section id="proteusAppView" class="hidden max-w-7xl mx-auto px-4 mt-4 pb-10"></section>
 
   <!-- ================= MODAL 1: QUẢN LÝ & VẼ SƠ ĐỒ HỘP NHỰA TỰ DO ================= -->
   <div id="boxesModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-4">
@@ -2237,7 +2245,7 @@
     <!-- ================= CÁC THƯ VIỆN & MODULE CODE (GIỐNG #INCLUDE TRONG ARDUINO/ESP32) ================= -->
   <script src="js/ai_cache.js?v=2.1.12"></script>
   <script src="js/data.js?v=3.8.0"></script>
-  <script src="js/auth.js?v=3.8.0"></script>
+  <script src="js/auth.js?v=3.9.0"></script>
   <script src="js/cloud.js?v=3.8.0"></script>
   <script src="js/ai.js?v=3.5.0"></script>
 
@@ -2246,13 +2254,13 @@
   <script src="js/boxes.js?v=2.1.12"></script>
   <script src="js/projects.js?v=3.5.0"></script>
   <script src="js/project_blueprints.js?v=1.1.0"></script>
-  <script src="js/projects_sim.js?v=1.2.0"></script>
-  <script src="js/projects_proteus.js?v=1.6.0"></script>
-  <script src="js/projects_hub.js?v=1.3.0"></script>
+  <script src="js/projects_sim.js?v=1.3.0"></script>
+  <script src="js/projects_proteus.js?v=2.0.0"></script>
+  <script src="js/projects_hub.js?v=1.4.0"></script>
   <script src="js/batch_scan.js?v=3.5.0"></script>
   <script src="js/achievement74.js?v=3.3.2"></script>
-  <script src="js/bedlight.js?v=3.8.1"></script>
-  <script src="js/app.js?v=3.8.0"></script>
+  <script src="js/bedlight.js?v=3.9.0"></script>
+  <script src="js/app.js?v=3.9.0"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {
