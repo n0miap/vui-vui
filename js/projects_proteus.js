@@ -1104,11 +1104,14 @@ function phProteusClonePreset(key) {
     wires: JSON.parse(JSON.stringify(pre.wires)),
     selectedPin: null,
     selectedNodeId: null,
+    selectedNodeIds: [],
+    view: { panX: 0, panY: 0, zoom: 1.0 },
     pinValues: {},
     nodeNotes: {},
     warnings: [],
     autoClk: false,
-    undoStack: []
+    undoStack: [],
+    redoStack: []
   };
 }
 
@@ -1117,12 +1120,44 @@ const phProteusCircuits = {
   analog_comp: phProteusClonePreset('ana_mul')
 };
 
+const PH_PR_BASE_W = 1020;
+const PH_PR_BASE_H = 520;
 let phProteusLibCat = 'all'; // 'all' | 'io' | 'digital' | 'analog'
 let phProteusLibQuery = '';
 let phProteusPresetCat = 'auto'; // 'auto' | 'digital' | 'analog' | 'all'
+let phProteusToolMode = 'select'; // 'select' | 'pan'
 let _phProteusClkTimer = null;
 let _phProteusDrag = null;
+let _phProteusPan = null;
+let _phProteusMarquee = null;
+let _phProteusSpaceDown = false;
+let _phProteusClipboard = null;
 let _phProteusKeyBound = false;
+
+function phProteusEnsureView(c) {
+  if (!c.view) c.view = { panX: 0, panY: 0, zoom: 1.0 };
+  if (!Number.isFinite(c.view.panX)) c.view.panX = 0;
+  if (!Number.isFinite(c.view.panY)) c.view.panY = 0;
+  if (!Number.isFinite(c.view.zoom)) c.view.zoom = 1.0;
+  c.view.zoom = Math.max(0.35, Math.min(2.5, c.view.zoom));
+  return c.view;
+}
+
+function phProteusGetSelectedIds(c) {
+  if (!c) return [];
+  if (Array.isArray(c.selectedNodeIds) && c.selectedNodeIds.length) return c.selectedNodeIds;
+  return c.selectedNodeId ? [c.selectedNodeId] : [];
+}
+
+function phProteusSetSelection(c, ids) {
+  const validSet = new Set((c.nodes || []).map(n => n.id));
+  const clean = [];
+  (ids || []).forEach(id => {
+    if (validSet.has(id) && !clean.includes(id)) clean.push(id);
+  });
+  c.selectedNodeIds = clean;
+  c.selectedNodeId = clean[0] || null;
+}
 
 function phProteusStopAutoClock() {
   if (_phProteusClkTimer !== null) {
@@ -1144,7 +1179,124 @@ function phProteusPushUndo(c) {
   if (!c) return;
   if (!Array.isArray(c.undoStack)) c.undoStack = [];
   c.undoStack.push(JSON.stringify({ nodes: c.nodes, wires: c.wires, presetKey: c.presetKey }));
-  if (c.undoStack.length > 20) c.undoStack.shift();
+  if (c.undoStack.length > 25) c.undoStack.shift();
+  c.redoStack = [];
+}
+
+function phProteusClientToWorld(svg, c, clientX, clientY) {
+  const rect = svg && typeof svg.getBoundingClientRect === 'function'
+    ? svg.getBoundingClientRect()
+    : { left: 0, top: 0, width: PH_PR_BASE_W, height: PH_PR_BASE_H };
+  const v = phProteusEnsureView(c);
+  const vw = PH_PR_BASE_W / v.zoom;
+  const vh = PH_PR_BASE_H / v.zoom;
+  const x = v.panX + ((clientX - rect.left) / Math.max(1, rect.width)) * vw;
+  const y = v.panY + ((clientY - rect.top) / Math.max(1, rect.height)) * vh;
+  return { x, y, vw, vh, rect };
+}
+
+function phProteusApplyViewBox(c) {
+  const v = phProteusEnsureView(c);
+  const vw = PH_PR_BASE_W / v.zoom;
+  const vh = PH_PR_BASE_H / v.zoom;
+  const svg = document.getElementById('phProteusSvg');
+  if (svg && typeof svg.setAttribute === 'function') {
+    svg.setAttribute('viewBox', `${v.panX.toFixed(1)} ${v.panY.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
+  }
+  const bg = document.getElementById('phPrInfiniteBg');
+  const grid = document.getElementById('phPrInfiniteGrid');
+  const bx = Math.floor((v.panX - vw) / 20) * 20;
+  const by = Math.floor((v.panY - vh) / 20) * 20;
+  const bw = Math.ceil(vw * 3);
+  const bh = Math.ceil(vh * 3);
+  [bg, grid].forEach(el => {
+    if (el && typeof el.setAttribute === 'function') {
+      el.setAttribute('x', bx);
+      el.setAttribute('y', by);
+      el.setAttribute('width', bw);
+      el.setAttribute('height', bh);
+    }
+  });
+  const badge = document.getElementById('phPrZoomBadge');
+  if (badge) badge.textContent = `${Math.round(v.zoom * 100)}%`;
+}
+
+function phProteusZoomAt(factor, clientX, clientY) {
+  const c = phProteusGetCircuit();
+  const v = phProteusEnsureView(c);
+  const svg = document.getElementById('phProteusSvg');
+  const oldZoom = v.zoom;
+  const newZoom = Math.max(0.35, Math.min(2.5, Math.round(oldZoom * factor * 100) / 100));
+  if (Math.abs(newZoom - oldZoom) < 0.001) return;
+
+  const oldW = PH_PR_BASE_W / oldZoom;
+  const oldH = PH_PR_BASE_H / oldZoom;
+  const newW = PH_PR_BASE_W / newZoom;
+  const newH = PH_PR_BASE_H / newZoom;
+
+  let relX = 0.5, relY = 0.5;
+  if (typeof clientX === 'number' && typeof clientY === 'number' && svg && typeof svg.getBoundingClientRect === 'function') {
+    const rect = svg.getBoundingClientRect();
+    relX = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    relY = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+  }
+
+  const worldAnchorX = v.panX + relX * oldW;
+  const worldAnchorY = v.panY + relY * oldH;
+  v.zoom = newZoom;
+  v.panX = worldAnchorX - relX * newW;
+  v.panY = worldAnchorY - relY * newH;
+  phProteusApplyViewBox(c);
+}
+
+function phProteusFitView(circuit) {
+  const c = circuit || phProteusGetCircuit();
+  const v = phProteusEnsureView(c);
+  if (!c.nodes || c.nodes.length === 0) {
+    v.panX = 0; v.panY = 0; v.zoom = 1.0;
+    phProteusApplyViewBox(c);
+    return;
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  c.nodes.forEach(n => {
+    const m = PH_PROTEUS_MODELS[n.type] || { w: 120, h: 80 };
+    if (n.x < minX) minX = n.x;
+    if (n.y < minY) minY = n.y;
+    if (n.x + m.w > maxX) maxX = n.x + m.w;
+    if (n.y + m.h + 18 > maxY) maxY = n.y + m.h + 18;
+  });
+  const pad = 55;
+  const contentW = Math.max(200, (maxX - minX) + pad * 2);
+  const contentH = Math.max(150, (maxY - minY) + pad * 2);
+  v.zoom = Math.max(0.4, Math.min(1.25, Math.min(PH_PR_BASE_W / contentW, PH_PR_BASE_H / contentH)));
+  const vw = PH_PR_BASE_W / v.zoom;
+  const vh = PH_PR_BASE_H / v.zoom;
+  v.panX = (minX + maxX) / 2 - vw / 2;
+  v.panY = (minY + maxY) / 2 - vh / 2;
+  phProteusApplyViewBox(c);
+}
+
+function phProteusSetToolMode(mode) {
+  phProteusToolMode = mode === 'pan' ? 'pan' : 'select';
+  phProteusRefreshSandbox(true);
+}
+
+function phProteusSelectInRect(c, x1, y1, x2, y2, additive) {
+  const rx1 = Math.min(x1, x2), ry1 = Math.min(y1, y2);
+  const rx2 = Math.max(x1, x2), ry2 = Math.max(y1, y2);
+  const hit = [];
+  c.nodes.forEach(n => {
+    const m = PH_PROTEUS_MODELS[n.type] || { w: 120, h: 80 };
+    const nx1 = n.x, ny1 = n.y, nx2 = n.x + m.w, ny2 = n.y + m.h;
+    if (nx1 <= rx2 && nx2 >= rx1 && ny1 <= ry2 && ny2 >= ry1) hit.push(n.id);
+  });
+  if (additive) {
+    const merged = [...phProteusGetSelectedIds(c), ...hit];
+    phProteusSetSelection(c, merged);
+  } else {
+    phProteusSetSelection(c, hit);
+  }
+  return phProteusGetSelectedIds(c);
 }
 
 function phProteusBindKeyboardOnce() {
@@ -1155,17 +1307,76 @@ function phProteusBindKeyboardOnce() {
     const tag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     const c = phProteusGetCircuit();
-    if ((e.key === 'Delete' || e.key === 'Backspace') && c.selectedNodeId) {
-      e.preventDefault();
-      phProteusDeleteNodeById(null, c.selectedNodeId);
-    } else if (e.key === 'Escape' && c.selectedPin) {
-      c.selectedPin = null;
-      phProteusRefreshSandbox();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-      if (c.undoStack && c.undoStack.length > 0) {
-        e.preventDefault();
-        phProteusToolbarAction('undo');
+    const sel = phProteusGetSelectedIds(c);
+    const key = e.key;
+    const low = key.toLowerCase();
+
+    if (e.code === 'Space' || key === ' ') {
+      if (!_phProteusSpaceDown) {
+        _phProteusSpaceDown = true;
+        const svg = document.getElementById('phProteusSvg');
+        if (svg) svg.style.cursor = 'grab';
       }
+      e.preventDefault();
+      return;
+    }
+    if ((key === 'Delete' || key === 'Backspace') && sel.length > 0) {
+      e.preventDefault();
+      phProteusDeleteSelectedNodes();
+    } else if (key === 'Escape') {
+      if (c.selectedPin || sel.length > 0) {
+        c.selectedPin = null;
+        phProteusSetSelection(c, []);
+        phProteusRefreshSandbox(true);
+      }
+    } else if ((e.ctrlKey || e.metaKey) && low === 'z' && !e.shiftKey) {
+      if (c.undoStack && c.undoStack.length > 0) { e.preventDefault(); phProteusToolbarAction('undo'); }
+    } else if ((e.ctrlKey || e.metaKey) && (low === 'y' || (low === 'z' && e.shiftKey))) {
+      if (c.redoStack && c.redoStack.length > 0) { e.preventDefault(); phProteusToolbarAction('redo'); }
+    } else if ((e.ctrlKey || e.metaKey) && low === 'a') {
+      e.preventDefault();
+      phProteusSetSelection(c, c.nodes.map(n => n.id));
+      phProteusRefreshSandbox(true);
+    } else if ((e.ctrlKey || e.metaKey) && low === 'd' && sel.length > 0) {
+      e.preventDefault();
+      phProteusDuplicateSelected();
+    } else if ((e.ctrlKey || e.metaKey) && low === 'c' && sel.length > 0) {
+      e.preventDefault();
+      phProteusCopySelected();
+    } else if ((e.ctrlKey || e.metaKey) && low === 'v' && _phProteusClipboard) {
+      e.preventDefault();
+      phProteusPasteClipboard();
+    } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key) && sel.length > 0) {
+      e.preventDefault();
+      const step = e.shiftKey ? 20 : 10;
+      const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
+      const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
+      phProteusPushUndo(c);
+      sel.forEach(id => {
+        const nd = c.nodes.find(n => n.id === id);
+        if (nd) { nd.x += dx; nd.y += dy; }
+      });
+      phProteusRefreshSvgOnly();
+    } else if (key === '+' || key === '=') {
+      e.preventDefault();
+      phProteusZoomAt(1.15);
+    } else if (key === '-') {
+      e.preventDefault();
+      phProteusZoomAt(1 / 1.15);
+    } else if (key === '0') {
+      e.preventDefault();
+      phProteusFitView(c);
+    } else if (!e.ctrlKey && !e.metaKey && low === 'v') {
+      phProteusSetToolMode('select');
+    } else if (!e.ctrlKey && !e.metaKey && low === 'h') {
+      phProteusSetToolMode('pan');
+    }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.code === 'Space' || e.key === ' ') {
+      _phProteusSpaceDown = false;
+      const svg = document.getElementById('phProteusSvg');
+      if (svg) svg.style.cursor = phProteusToolMode === 'pan' ? 'grab' : 'crosshair';
     }
   });
 }
@@ -1378,10 +1589,13 @@ function phProteusAddNode(type, silent) {
   if (!m) return;
   phProteusPushUndo(c);
   const id = `u${Date.now().toString(36).slice(-4)}${c.nodes.length}`;
-  const x = 40 + ((c.nodes.length * 55) % 660);
-  const y = 40 + ((c.nodes.length * 40) % 280);
+  const v = phProteusEnsureView(c);
+  const cx = v.panX + (PH_PR_BASE_W / v.zoom) * 0.25;
+  const cy = v.panY + (PH_PR_BASE_H / v.zoom) * 0.25;
+  const x = Math.round((cx + ((c.nodes.length * 40) % 240)) / 10) * 10;
+  const y = Math.round((cy + ((c.nodes.length * 30) % 160)) / 10) * 10;
   c.nodes.push({ id, type, x, y, state: m.initState() });
-  c.selectedNodeId = id;
+  phProteusSetSelection(c, [id]);
   c.presetKey = 'custom';
   if (!silent) phProteusRefreshSandbox();
 }
@@ -1393,29 +1607,85 @@ function phProteusDeleteNodeById(ev, nodeId) {
   phProteusPushUndo(c);
   c.nodes = c.nodes.filter(n => n.id !== nodeId);
   c.wires = c.wires.filter(w => w.from.nodeId !== nodeId && w.to.nodeId !== nodeId);
-  if (c.selectedNodeId === nodeId) c.selectedNodeId = null;
+  phProteusSetSelection(c, phProteusGetSelectedIds(c).filter(id => id !== nodeId));
   if (c.selectedPin && c.selectedPin.nodeId === nodeId) c.selectedPin = null;
   c.presetKey = 'custom';
   phProteusRefreshSandbox();
 }
 
+function phProteusDeleteSelectedNodes() {
+  const c = phProteusGetCircuit();
+  const sel = phProteusGetSelectedIds(c);
+  if (!sel.length) return;
+  const delSet = new Set(sel);
+  phProteusPushUndo(c);
+  c.nodes = c.nodes.filter(n => !delSet.has(n.id));
+  c.wires = c.wires.filter(w => !delSet.has(w.from.nodeId) && !delSet.has(w.to.nodeId));
+  if (c.selectedPin && delSet.has(c.selectedPin.nodeId)) c.selectedPin = null;
+  phProteusSetSelection(c, []);
+  c.presetKey = 'custom';
+  phProteusRefreshSandbox();
+}
+
+function phProteusCloneGroupData(c, ids) {
+  const idSet = new Set(ids);
+  const nodes = c.nodes.filter(n => idSet.has(n.id)).map(n => JSON.parse(JSON.stringify(n)));
+  const wires = c.wires.filter(w => idSet.has(w.from.nodeId) && idSet.has(w.to.nodeId)).map(w => JSON.parse(JSON.stringify(w)));
+  return { nodes, wires };
+}
+
+function phProteusInsertBlock(c, block, offsetX = 30, offsetY = 30) {
+  if (!block || !block.nodes || !block.nodes.length) return [];
+  phProteusPushUndo(c);
+  const stamp = Date.now().toString(36).slice(-4) + c.nodes.length;
+  const idMap = {};
+  const newIds = [];
+  block.nodes.forEach((n, idx) => {
+    const newId = `u_${stamp}_${idx}`;
+    idMap[n.id] = newId;
+    newIds.push(newId);
+    c.nodes.push({
+      id: newId,
+      type: n.type,
+      x: Math.round((n.x + offsetX) / 10) * 10,
+      y: Math.round((n.y + offsetY) / 10) * 10,
+      state: JSON.parse(JSON.stringify(n.state || {}))
+    });
+  });
+  (block.wires || []).forEach((w, idx) => {
+    if (idMap[w.from.nodeId] && idMap[w.to.nodeId]) {
+      c.wires.push({
+        id: `w_${stamp}_${idx}`,
+        from: { nodeId: idMap[w.from.nodeId], pinId: w.from.pinId },
+        to: { nodeId: idMap[w.to.nodeId], pinId: w.to.pinId }
+      });
+    }
+  });
+  phProteusSetSelection(c, newIds);
+  c.presetKey = 'custom';
+  return newIds;
+}
+
+function phProteusCopySelected() {
+  const c = phProteusGetCircuit();
+  const sel = phProteusGetSelectedIds(c);
+  if (!sel.length) return;
+  _phProteusClipboard = phProteusCloneGroupData(c, sel);
+}
+
+function phProteusPasteClipboard() {
+  if (!_phProteusClipboard || !_phProteusClipboard.nodes.length) return;
+  const c = phProteusGetCircuit();
+  phProteusInsertBlock(c, _phProteusClipboard, 30, 30);
+  phProteusRefreshSandbox();
+}
+
 function phProteusDuplicateSelected() {
   const c = phProteusGetCircuit();
-  if (!c.selectedNodeId) return;
-  const orig = c.nodes.find(n => n.id === c.selectedNodeId);
-  const m = orig && PH_PROTEUS_MODELS[orig.type];
-  if (!orig || !m) return;
-  phProteusPushUndo(c);
-  const id = `u${Date.now().toString(36).slice(-4)}${c.nodes.length}`;
-  c.nodes.push({
-    id,
-    type: orig.type,
-    x: Math.min(840, orig.x + 30),
-    y: Math.min(360, orig.y + 30),
-    state: JSON.parse(JSON.stringify(orig.state || m.initState()))
-  });
-  c.selectedNodeId = id;
-  c.presetKey = 'custom';
+  const sel = phProteusGetSelectedIds(c);
+  if (!sel.length) return;
+  const block = phProteusCloneGroupData(c, sel);
+  phProteusInsertBlock(c, block, 30, 30);
   phProteusRefreshSandbox();
 }
 
@@ -1456,7 +1726,12 @@ function phProteusNodeAction(ev, nodeId, action, delta) {
   const node = c.nodes.find(n => n.id === nodeId);
   if (!node) return;
   if (action === 'select') {
-    c.selectedNodeId = nodeId;
+    if (ev && ev.shiftKey) {
+      const cur = phProteusGetSelectedIds(c);
+      phProteusSetSelection(c, cur.includes(nodeId) ? cur.filter(x => x !== nodeId) : [...cur, nodeId]);
+    } else if (!phProteusGetSelectedIds(c).includes(nodeId)) {
+      phProteusSetSelection(c, [nodeId]);
+    }
   } else if (action === 'toggleBit') {
     node.state.val = node.state.val ? 0 : 1;
   } else if (action === 'step4') {
@@ -1507,27 +1782,43 @@ function phProteusToolbarAction(action) {
         phProteusRefreshSandbox(true);
       }, 650);
     }
-  } else if (action === 'deleteNode' && c.selectedNodeId) {
-    phProteusDeleteNodeById(null, c.selectedNodeId);
+  } else if (action === 'deleteNode') {
+    phProteusDeleteSelectedNodes();
     return;
-  } else if (action === 'dupNode' && c.selectedNodeId) {
+  } else if (action === 'dupNode') {
     phProteusDuplicateSelected();
     return;
+  } else if (action === 'selectAll') {
+    phProteusSetSelection(c, c.nodes.map(n => n.id));
   } else if (action === 'undo' && c.undoStack && c.undoStack.length > 0) {
     try {
+      if (!Array.isArray(c.redoStack)) c.redoStack = [];
+      c.redoStack.push(JSON.stringify({ nodes: c.nodes, wires: c.wires, presetKey: c.presetKey }));
       const snap = JSON.parse(c.undoStack.pop());
       c.nodes = snap.nodes || [];
       c.wires = snap.wires || [];
       c.presetKey = snap.presetKey || 'custom';
       c.selectedPin = null;
-      c.selectedNodeId = null;
+      phProteusSetSelection(c, []);
+    } catch (_) {}
+  } else if (action === 'redo' && c.redoStack && c.redoStack.length > 0) {
+    try {
+      if (!Array.isArray(c.undoStack)) c.undoStack = [];
+      c.undoStack.push(JSON.stringify({ nodes: c.nodes, wires: c.wires, presetKey: c.presetKey }));
+      const snap = JSON.parse(c.redoStack.pop());
+      c.nodes = snap.nodes || [];
+      c.wires = snap.wires || [];
+      c.presetKey = snap.presetKey || 'custom';
+      c.selectedPin = null;
+      phProteusSetSelection(c, []);
     } catch (_) {}
   } else if (action === 'clear') {
     phProteusStopAutoClock();
     phProteusPushUndo(c);
-    c.nodes = []; c.wires = []; c.selectedPin = null; c.selectedNodeId = null; c.presetKey = 'blank';
+    c.nodes = []; c.wires = []; c.selectedPin = null; phProteusSetSelection(c, []); c.presetKey = 'blank';
+    c.view = { panX: 0, panY: 0, zoom: 1.0 };
   } else if (action === 'save') {
-    try { localStorage.setItem(`ee_ph_proteus_${pid}`, JSON.stringify({ nodes: c.nodes, wires: c.wires })); } catch (_) {}
+    try { localStorage.setItem(`ee_ph_proteus_${pid}`, JSON.stringify({ nodes: c.nodes, wires: c.wires, view: c.view })); } catch (_) {}
   } else if (action === 'loadSaved') {
     try {
       const raw = localStorage.getItem(`ee_ph_proteus_${pid}`);
@@ -1535,7 +1826,8 @@ function phProteusToolbarAction(action) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed.nodes) && Array.isArray(parsed.wires)) {
           phProteusPushUndo(c);
-          c.nodes = parsed.nodes; c.wires = parsed.wires; c.selectedPin = null; c.selectedNodeId = null; c.presetKey = 'saved';
+          c.nodes = parsed.nodes; c.wires = parsed.wires; c.selectedPin = null; phProteusSetSelection(c, []); c.presetKey = 'saved';
+          if (parsed.view) c.view = parsed.view;
         }
       }
     } catch (_) {}
@@ -1543,34 +1835,179 @@ function phProteusToolbarAction(action) {
   phProteusRefreshSandbox();
 }
 
-// Smooth SVG Dragging
+// ---------- Canvas Pan, Marquee Box Select, Rubber-Band Wire & Group Drag ----------
+function phProteusCanvasPointerMove(ev) {
+  const c = phProteusGetCircuit();
+  if (!c.selectedPin) return;
+  const svg = document.getElementById('phProteusSvg');
+  const prevWire = document.getElementById('phPrPreviewWire');
+  if (!svg || !prevWire) return;
+  const srcNode = c.nodes.find(n => n.id === c.selectedPin.nodeId);
+  if (!srcNode) return;
+  const p1 = phProteusPinCoords(srcNode, c.selectedPin.pinId);
+  const pt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  const mx = Math.round((p1.x + pt.x) / 2);
+  prevWire.setAttribute('d', `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${pt.y}, ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
+  prevWire.setAttribute('visibility', 'visible');
+}
+
+function phProteusStartPan(ev) {
+  const svg = document.getElementById('phProteusSvg');
+  if (!svg || typeof svg.getBoundingClientRect !== 'function') return;
+  const c = phProteusGetCircuit();
+  const v = phProteusEnsureView(c);
+  const rect = svg.getBoundingClientRect();
+  const scaleX = (PH_PR_BASE_W / v.zoom) / Math.max(1, rect.width);
+  const scaleY = (PH_PR_BASE_H / v.zoom) / Math.max(1, rect.height);
+  _phProteusPan = {
+    startX: ev.clientX,
+    startY: ev.clientY,
+    origPanX: v.panX,
+    origPanY: v.panY,
+    scaleX, scaleY
+  };
+  svg.style.cursor = 'grabbing';
+  const onMove = (me) => {
+    if (!_phProteusPan) return;
+    v.panX = _phProteusPan.origPanX - (me.clientX - _phProteusPan.startX) * _phProteusPan.scaleX;
+    v.panY = _phProteusPan.origPanY - (me.clientY - _phProteusPan.startY) * _phProteusPan.scaleY;
+    phProteusApplyViewBox(c);
+  };
+  const onUp = () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    }
+    _phProteusPan = null;
+    const sEl = document.getElementById('phProteusSvg');
+    if (sEl) sEl.style.cursor = (phProteusToolMode === 'pan' || _phProteusSpaceDown) ? 'grab' : 'crosshair';
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+}
+
+function phProteusCanvasPointerDown(ev) {
+  if (!ev) return;
+  const isPanGesture = ev.button === 1 || ev.button === 2 || _phProteusSpaceDown || phProteusToolMode === 'pan';
+  if (isPanGesture) {
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    phProteusStartPan(ev);
+    return;
+  }
+  if (ev.button !== 0) return;
+
+  // Left-click drag on empty canvas -> Marquee Box Selection!
+  const svg = document.getElementById('phProteusSvg');
+  if (!svg || typeof svg.getBoundingClientRect !== 'function') return;
+  const c = phProteusGetCircuit();
+  const startPt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  const additive = !!ev.shiftKey;
+  _phProteusMarquee = { x1: startPt.x, y1: startPt.y, x2: startPt.x, y2: startPt.y, moved: false };
+
+  const onMove = (me) => {
+    if (!_phProteusMarquee) return;
+    const curPt = phProteusClientToWorld(svg, c, me.clientX, me.clientY);
+    _phProteusMarquee.x2 = curPt.x;
+    _phProteusMarquee.y2 = curPt.y;
+    const dx = Math.abs(curPt.x - _phProteusMarquee.x1);
+    const dy = Math.abs(curPt.y - _phProteusMarquee.y1);
+    if (dx > 4 || dy > 4) _phProteusMarquee.moved = true;
+    const rectEl = document.getElementById('phPrMarqueeRect');
+    if (rectEl && _phProteusMarquee.moved) {
+      rectEl.setAttribute('x', Math.min(_phProteusMarquee.x1, curPt.x).toFixed(1));
+      rectEl.setAttribute('y', Math.min(_phProteusMarquee.y1, curPt.y).toFixed(1));
+      rectEl.setAttribute('width', dx.toFixed(1));
+      rectEl.setAttribute('height', dy.toFixed(1));
+      rectEl.setAttribute('visibility', 'visible');
+    }
+  };
+
+  const onUp = () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    }
+    const mq = _phProteusMarquee;
+    _phProteusMarquee = null;
+    const rectEl = document.getElementById('phPrMarqueeRect');
+    if (rectEl) rectEl.setAttribute('visibility', 'hidden');
+    if (!mq) return;
+    if (mq.moved) {
+      phProteusSelectInRect(c, mq.x1, mq.y1, mq.x2, mq.y2, additive);
+      phProteusRefreshSandbox(true);
+    } else if (!additive) {
+      const hadSel = phProteusGetSelectedIds(c).length > 0 || !!c.selectedPin;
+      c.selectedPin = null;
+      phProteusSetSelection(c, []);
+      if (hadSel) phProteusRefreshSandbox(true);
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+}
+
+// Smooth Single or Multi-Node SVG Dragging (in world coordinates!)
 function phProteusStartDrag(ev, nodeId) {
-  if (!ev || ev.button !== 0) return;
+  if (!ev) return;
+  if (ev.button === 1 || ev.button === 2 || _phProteusSpaceDown || phProteusToolMode === 'pan') {
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    phProteusStartPan(ev);
+    return;
+  }
+  if (ev.button !== 0) return;
+  if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+
   const svg = document.getElementById('phProteusSvg');
   if (!svg || typeof svg.getBoundingClientRect !== 'function') return;
   const c = phProteusGetCircuit();
   const node = c.nodes.find(n => n.id === nodeId);
   if (!node) return;
-  c.selectedNodeId = nodeId;
-  const rect = svg.getBoundingClientRect();
-  const sx = 1020 / Math.max(1, rect.width);
-  const sy = 500 / Math.max(1, rect.height);
-  _phProteusDrag = {
-    nodeId,
-    startX: ev.clientX,
-    startY: ev.clientY,
-    origX: node.x,
-    origY: node.y,
-    sx, sy, moved: false
-  };
+
+  let curSel = phProteusGetSelectedIds(c);
+  if (ev.shiftKey) {
+    curSel = curSel.includes(nodeId) ? curSel.filter(id => id !== nodeId) : [...curSel, nodeId];
+    phProteusSetSelection(c, curSel);
+  } else if (!curSel.includes(nodeId)) {
+    curSel = [nodeId];
+    phProteusSetSelection(c, curSel);
+  }
+
+  const startPt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  const origPos = {};
+  curSel.forEach(id => {
+    const nd = c.nodes.find(x => x.id === id);
+    if (nd) origPos[id] = { x: nd.x, y: nd.y };
+  });
+
+  _phProteusDrag = { startWx: startPt.x, startWy: startPt.y, origPos, ids: curSel.slice(), moved: false, undoSaved: false };
+
   const onMove = (me) => {
     if (!_phProteusDrag) return;
-    const dx = (me.clientX - _phProteusDrag.startX) * _phProteusDrag.sx;
-    const dy = (me.clientY - _phProteusDrag.startY) * _phProteusDrag.sy;
+    const curPt = phProteusClientToWorld(svg, c, me.clientX, me.clientY);
+    const dx = curPt.x - _phProteusDrag.startWx;
+    const dy = curPt.y - _phProteusDrag.startWy;
     if (Math.abs(dx) > 3 || Math.abs(dy) > 3) _phProteusDrag.moved = true;
     if (_phProteusDrag.moved) {
-      node.x = Math.max(10, Math.min(860, Math.round((_phProteusDrag.origX + dx) / 10) * 10));
-      node.y = Math.max(10, Math.min(370, Math.round((_phProteusDrag.origY + dy) / 10) * 10));
+      if (!_phProteusDrag.undoSaved) {
+        phProteusPushUndo(c);
+        _phProteusDrag.undoSaved = true;
+      }
+      const sdx = Math.round(dx / 10) * 10;
+      const sdy = Math.round(dy / 10) * 10;
+      _phProteusDrag.ids.forEach(id => {
+        const nd = c.nodes.find(x => x.id === id);
+        const op = _phProteusDrag.origPos[id];
+        if (nd && op) {
+          nd.x = op.x + sdx;
+          nd.y = op.y + sdy;
+        }
+      });
       phProteusRefreshSvgOnly();
     }
   };
@@ -1581,7 +2018,8 @@ function phProteusStartDrag(ev, nodeId) {
     }
     const wasMoved = _phProteusDrag && _phProteusDrag.moved;
     _phProteusDrag = null;
-    if (wasMoved) phProteusRefreshSvgOnly();
+    if (wasMoved) phProteusRefreshSandbox(true);
+    else phProteusRefreshSandbox(true);
   };
   if (typeof window !== 'undefined') {
     window.addEventListener('pointermove', onMove);
@@ -1589,7 +2027,29 @@ function phProteusStartDrag(ev, nodeId) {
   }
 }
 
+function phProteusAttachSvgEvents() {
+  const svg = document.getElementById('phProteusSvg');
+  if (!svg || svg.dataset?.phWheelBound === '1') return;
+  if (svg.dataset) svg.dataset.phWheelBound = '1';
+  if (typeof svg.addEventListener === 'function') {
+    svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : (1 / 1.12);
+      phProteusZoomAt(factor, e.clientX, e.clientY);
+    }, { passive: false });
+  }
+}
+
 function phProteusRenderSvgHtml(c) {
+  const v = phProteusEnsureView(c);
+  const vw = PH_PR_BASE_W / v.zoom;
+  const vh = PH_PR_BASE_H / v.zoom;
+  const bx = Math.floor((v.panX - vw) / 20) * 20;
+  const by = Math.floor((v.panY - vh) / 20) * 20;
+  const bw = Math.ceil(vw * 3);
+  const bh = Math.ceil(vh * 3);
+  const selSet = new Set(phProteusGetSelectedIds(c));
+
   const wiresSvg = c.wires.map(w => {
     const n1 = c.nodes.find(n => n.id === w.from.nodeId);
     const n2 = c.nodes.find(n => n.id === w.to.nodeId);
@@ -1602,7 +2062,7 @@ function phProteusRenderSvgHtml(c) {
     const d = `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${p2.y}, ${p2.x} ${p2.y}`;
     const active = val === 1 || val === 'ERR' || (typeof val === 'number' && Math.abs(val) > 0.2);
     return `
-      <g class="cursor-pointer" onclick="phProteusDeleteWire(event,'${phPrEsc(w.id)}')">
+      <g class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusDeleteWire(event,'${phPrEsc(w.id)}')">
         <title>Bấm vào dây để xóa (${phPrEsc(w.from.nodeId)}.${phPrEsc(w.from.pinId)} ↔ ${phPrEsc(w.to.nodeId)}.${phPrEsc(w.to.pinId)} = ${phProteusFormatVal(val)})</title>
         <path d="${d}" fill="none" stroke="transparent" stroke-width="12"/>
         <path d="${d}" fill="none" stroke="${col}" stroke-width="${val === 'ERR' ? 3.5 : active ? 2.8 : 1.8}" ${val === 'Z' ? 'stroke-dasharray="5 4"' : ''} class="${active ? 'ph-wire-flow' : ''}"/>
@@ -1613,7 +2073,7 @@ function phProteusRenderSvgHtml(c) {
   const nodesSvg = c.nodes.map(n => {
     const m = PH_PROTEUS_MODELS[n.type];
     if (!m) return '';
-    const isSel = c.selectedNodeId === n.id;
+    const isSel = selSet.has(n.id);
     const note = c.nodeNotes[n.id] || '';
     const isErr = m.pins.some(p => c.pinValues[`${n.id}:${p.id}`] === 'ERR');
     const borderCol = isErr ? '#ef4444' : isSel ? '#38bdf8' : (m.kind === 'source' ? '#f59e0b' : m.kind === 'probe' ? '#10b981' : '#475569');
@@ -1621,25 +2081,25 @@ function phProteusRenderSvgHtml(c) {
     let extraUi = '';
     if (n.type === 'INPUT_BIT') {
       const on = !!n.state.val;
-      extraUi = `<rect x="${n.x + 12}" y="${n.y + 18}" width="44" height="20" rx="5" fill="${on ? '#059669' : '#1e293b'}" class="cursor-pointer" onclick="phProteusNodeAction(event,'${n.id}','toggleBit')"/><text x="${n.x + 34}" y="${n.y + 32}" text-anchor="middle" fill="#fff" font-size="11" font-family="monospace" font-weight="bold" pointer-events="none">${on ? '1' : '0'}</text>`;
+      extraUi = `<rect x="${n.x + 12}" y="${n.y + 18}" width="44" height="20" rx="5" fill="${on ? '#059669' : '#1e293b'}" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','toggleBit')"/><text x="${n.x + 34}" y="${n.y + 32}" text-anchor="middle" fill="#fff" font-size="11" font-family="monospace" font-weight="bold" pointer-events="none">${on ? '1' : '0'}</text>`;
     } else if (n.type === 'INPUT_4BIT') {
       extraUi = `
-        <rect x="${n.x + 10}" y="${n.y + 52}" width="26" height="20" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onclick="phProteusNodeAction(event,'${n.id}','step4',-1)"/><text x="${n.x + 23}" y="${n.y + 66}" text-anchor="middle" fill="#fff" font-size="11" font-family="monospace" pointer-events="none">-1</text>
-        <rect x="${n.x + 42}" y="${n.y + 52}" width="26" height="20" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onclick="phProteusNodeAction(event,'${n.id}','step4',1)"/><text x="${n.x + 55}" y="${n.y + 66}" text-anchor="middle" fill="#fff" font-size="11" font-family="monospace" pointer-events="none">+1</text>
+        <rect x="${n.x + 10}" y="${n.y + 52}" width="26" height="20" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','step4',-1)"/><text x="${n.x + 23}" y="${n.y + 66}" text-anchor="middle" fill="#fff" font-size="11" font-family="monospace" pointer-events="none">-1</text>
+        <rect x="${n.x + 42}" y="${n.y + 52}" width="26" height="20" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','step4',1)"/><text x="${n.x + 55}" y="${n.y + 66}" text-anchor="middle" fill="#fff" font-size="11" font-family="monospace" pointer-events="none">+1</text>
       `;
     } else if (n.type === 'DC_SOURCE') {
       extraUi = `
-        <rect x="${n.x + 8}" y="${n.y + 30}" width="28" height="18" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onclick="phProteusNodeAction(event,'${n.id}','stepV',-1)"/><text x="${n.x + 22}" y="${n.y + 43}" text-anchor="middle" fill="#fff" font-size="10" font-family="monospace" pointer-events="none">-1V</text>
-        <rect x="${n.x + 40}" y="${n.y + 30}" width="28" height="18" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onclick="phProteusNodeAction(event,'${n.id}','stepV',1)"/><text x="${n.x + 54}" y="${n.y + 43}" text-anchor="middle" fill="#fff" font-size="10" font-family="monospace" pointer-events="none">+1V</text>
+        <rect x="${n.x + 8}" y="${n.y + 30}" width="28" height="18" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','stepV',-1)"/><text x="${n.x + 22}" y="${n.y + 43}" text-anchor="middle" fill="#fff" font-size="10" font-family="monospace" pointer-events="none">-1V</text>
+        <rect x="${n.x + 40}" y="${n.y + 30}" width="28" height="18" rx="4" fill="#1e293b" stroke="#475569" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','stepV',1)"/><text x="${n.x + 54}" y="${n.y + 43}" text-anchor="middle" fill="#fff" font-size="10" font-family="monospace" pointer-events="none">+1V</text>
       `;
     } else if (n.type === 'CLOCK_GEN') {
-      extraUi = `<rect x="${n.x + 8}" y="${n.y + 24}" width="54" height="20" rx="5" fill="#059669" class="cursor-pointer" onclick="phProteusNodeAction(event,'${n.id}','pulse')"/><text x="${n.x + 35}" y="${n.y + 38}" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold" pointer-events="none">⚡ CLK↑</text>`;
+      extraUi = `<rect x="${n.x + 8}" y="${n.y + 24}" width="54" height="20" rx="5" fill="#059669" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','pulse')"/><text x="${n.x + 35}" y="${n.y + 38}" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold" pointer-events="none">⚡ CLK↑</text>`;
     } else if (n.type === 'HEX_DISPLAY') {
-      extraUi = `<text x="${n.x + m.w - 30}" y="${n.y + 68}" text-anchor="middle" fill="${n.state.err ? '#f87171' : n.state.hiZ ? '#fbbf24' : '#34d399'}" font-size="30" font-family="monospace" font-weight="bold">${phPrEsc(n.state.hex || '0')}</text>`;
+      extraUi = `<text x="${n.x + m.w - 30}" y="${n.y + 68}" text-anchor="middle" fill="${n.state.err ? '#f87171' : n.state.hiZ ? '#fbbf24' : '#34d399'}" font-size="30" font-family="monospace" font-weight="bold" pointer-events="none">${phPrEsc(n.state.hex || '0')}</text>`;
     } else if (n.type === 'LED_PROBE') {
       const lv = n.state.last;
       const fill = lv === 'ERR' ? '#ef4444' : lv === 'Z' ? '#f59e0b' : (phPrBit(lv) ? '#10b981' : '#1e293b');
-      extraUi = `<circle cx="${n.x + m.w - 22}" cy="${n.y + 26}" r="10" fill="${fill}" stroke="#cbd5e1" stroke-width="1.5"/>`;
+      extraUi = `<circle cx="${n.x + m.w - 22}" cy="${n.y + 26}" r="10" fill="${fill}" stroke="#cbd5e1" stroke-width="1.5" pointer-events="none"/>`;
     }
 
     const pinsSvg = m.pins.map(p => {
@@ -1650,14 +2110,13 @@ function phProteusRenderSvgHtml(c) {
       const lblX = p.side === 'L' ? (pt.x + 9) : (pt.x - 9);
       const anchor = p.side === 'L' ? 'start' : 'end';
       return `
-        <g class="cursor-pointer" onclick="phProteusPinClick(event,'${n.id}','${p.id}')">
+        <g class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusPinClick(event,'${n.id}','${p.id}')">
           <circle cx="${pt.x}" cy="${pt.y}" r="${isWiringFrom ? 7 : 5}" fill="${isWiringFrom ? '#38bdf8' : pCol}" stroke="${isWiringFrom ? '#ffffff' : '#0f172a'}" stroke-width="1.8"/>
           <text x="${lblX}" y="${pt.y + 3.5}" text-anchor="${anchor}" fill="#cbd5e1" font-size="9.5" font-family="monospace" pointer-events="none">${phPrEsc(p.label)}</text>
         </g>
       `;
     }).join('');
 
-    // Quick red '×' delete badge at top-right corner of every IC/block
     const delBadge = `
       <g class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusDeleteNodeById(event,'${n.id}')">
         <title>Xóa nhanh ${phPrEsc(m.code)} (hoặc chọn rồi bấm phím Del)</title>
@@ -1668,8 +2127,9 @@ function phProteusRenderSvgHtml(c) {
 
     return `
       <g>
+        ${isSel ? `<rect x="${n.x - 4}" y="${n.y - 4}" width="${m.w + 8}" height="${m.h + 8}" rx="11" fill="rgba(56,189,248,0.08)" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="4 3" pointer-events="none"/>` : ''}
         <rect x="${n.x}" y="${n.y}" width="${m.w}" height="${m.h}" rx="8" fill="#131b2b" stroke="${borderCol}" stroke-width="${isSel || isErr ? 2.2 : 1.4}"
-          class="cursor-grab" onpointerdown="phProteusStartDrag(event,'${n.id}')" onclick="phProteusNodeAction(event,'${n.id}','select')"/>
+          class="cursor-grab" onpointerdown="phProteusStartDrag(event,'${n.id}')"/>
         <text x="${n.x + m.w / 2 - 4}" y="${n.y + 13}" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="bold" font-family="monospace" pointer-events="none">${phPrEsc(m.code)}</text>
         ${note ? `<text x="${n.x + m.w / 2}" y="${n.y + m.h + 12}" text-anchor="middle" fill="${isErr ? '#fca5a5' : '#7dd3fc'}" font-size="10" font-family="monospace" pointer-events="none">${phPrEsc(note)}</text>` : ''}
         ${extraUi}
@@ -1679,18 +2139,25 @@ function phProteusRenderSvgHtml(c) {
     `;
   }).join('');
 
+  const cursorStyle = (phProteusToolMode === 'pan' || _phProteusSpaceDown) ? 'grab' : 'crosshair';
   return `
-    <svg id="phProteusSvg" viewBox="0 0 1020 500" class="w-full min-w-[720px] h-auto select-none block" style="touch-action:none;">
+    <svg id="phProteusSvg" viewBox="${v.panX.toFixed(1)} ${v.panY.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}"
+      onpointerdown="phProteusCanvasPointerDown(event)"
+      onpointermove="phProteusCanvasPointerMove(event)"
+      oncontextmenu="return false;"
+      class="w-full h-[520px] select-none block rounded-xl" style="touch-action:none; cursor:${cursorStyle};">
       <defs>
         <pattern id="phPrGrid" width="20" height="20" patternUnits="userSpaceOnUse">
-          <circle cx="2" cy="2" r="1" fill="#1e293b"/>
+          <circle cx="2" cy="2" r="1.05" fill="#1e293b"/>
         </pattern>
       </defs>
-      <rect x="0" y="0" width="1020" height="500" rx="12" fill="#070b14"/>
-      <rect x="0" y="0" width="1020" height="500" rx="12" fill="url(#phPrGrid)"/>
-      ${c.nodes.length === 0 ? `<text x="510" y="250" text-anchor="middle" fill="#475569" font-size="15" font-family="sans-serif">Sandbox trống — Bấm bất kỳ IC/Nguồn nào ở kho linh kiện bên trên để thả vào mạch, hoặc gọi 1 mẫu sẵn!</text>` : ''}
+      <rect id="phPrInfiniteBg" x="${bx}" y="${by}" width="${bw}" height="${bh}" fill="#070b14"/>
+      <rect id="phPrInfiniteGrid" x="${bx}" y="${by}" width="${bw}" height="${bh}" fill="url(#phPrGrid)"/>
+      ${c.nodes.length === 0 ? `<text x="${v.panX + vw / 2}" y="${v.panY + vh / 2}" text-anchor="middle" fill="#475569" font-size="15" font-family="sans-serif" pointer-events="none">Sandbox trống — Bấm IC ở kho bên trên để thả vào mạch, hoặc gọi 1 mẫu sẵn!</text>` : ''}
       ${wiresSvg}
+      <path id="phPrPreviewWire" d="" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="6 4" visibility="hidden" pointer-events="none"/>
       ${nodesSvg}
+      <rect id="phPrMarqueeRect" x="0" y="0" width="0" height="0" fill="rgba(56,189,248,0.14)" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="5 3" visibility="hidden" pointer-events="none"/>
     </svg>
   `;
 }
@@ -1720,7 +2187,10 @@ function phProteusRefreshSvgOnly() {
   const c = phProteusGetCircuit();
   phProteusSolveCircuit(c, false);
   const wrap = document.getElementById('phProteusCanvasWrap');
-  if (wrap) wrap.innerHTML = phProteusRenderSvgHtml(c);
+  if (wrap) {
+    wrap.innerHTML = phProteusRenderSvgHtml(c);
+    phProteusAttachSvgEvents();
+  }
 }
 
 function phProteusRefreshSandbox(skipSolve) {
@@ -1731,11 +2201,13 @@ function phProteusRefreshSandbox(skipSolve) {
   if (!skipSolve) phProteusSolveCircuit(c, false);
   mount.innerHTML = phRenderProteusSandbox(bp, true);
   if (typeof lucide !== 'undefined') lucide.createIcons();
+  phProteusAttachSvgEvents();
 }
 
 function phRenderProteusSandbox(bp, alreadySolved) {
   phProteusBindKeyboardOnce();
   const c = phProteusGetCircuit(bp.id);
+  const v = phProteusEnsureView(c);
   if (!alreadySolved) phProteusSolveCircuit(c, false);
   const isSap = bp.id === 'sap1_8bit';
   const activePresetCat = phProteusPresetCat === 'auto' ? (isSap ? 'digital' : 'analog') : phProteusPresetCat;
@@ -1745,8 +2217,11 @@ function phRenderProteusSandbox(bp, alreadySolved) {
     return activePresetCat === 'all' || pCat === activePresetCat;
   });
 
-  const selNode = c.selectedNodeId ? c.nodes.find(n => n.id === c.selectedNodeId) : null;
-  const selModel = selNode ? PH_PROTEUS_MODELS[selNode.type] : null;
+  const selIds = phProteusGetSelectedIds(c);
+  const selFirst = selIds.length === 1 ? c.nodes.find(n => n.id === selIds[0]) : null;
+  const selLabel = selIds.length > 1
+    ? `Đang chọn ${selIds.length} khối (kéo 1 khối để di chuyển cả nhóm)`
+    : selFirst ? `Đang chọn: ${PH_PROTEUS_MODELS[selFirst.type]?.code || selFirst.type}` : '';
 
   return `
     <div class="flex flex-col gap-3">
@@ -1754,12 +2229,13 @@ function phRenderProteusSandbox(bp, alreadySolved) {
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="font-bold text-sm text-white">Mini-Proteus Sandbox Tự Do (Digital + Analog + Mixed)</h3>
-            <p class="text-[11px] text-slate-400">Bấm 1 cái để thả IC vào mạch • Kéo thả sắp xếp • Bấm 2 chân để nối dây • Bấm nút <b class="text-rose-300">×</b> trên góc IC hoặc bấm phím <kbd class="px-1 rounded bg-slate-800 text-slate-200">Del</kbd> để xóa nhanh!</p>
+            <h3 class="font-bold text-sm text-white">Mini-Proteus Sandbox Tự Do (Pan • Zoom • Chọn vùng • Digital + Analog)</h3>
+            <p class="text-[11px] text-slate-400">Kéo chuột trái trên nền để <b class="text-sky-300">chọn vùng</b> • Lăn chuột để <b class="text-emerald-300">Zoom</b> • Chuột phải / chuột giữa / giữ <kbd class="px-1 rounded bg-slate-800 text-slate-200">Space</kbd> kéo để <b class="text-amber-300">kéo bảng</b> • Bấm <b class="text-rose-300">×</b> hoặc <kbd class="px-1 rounded bg-slate-800 text-slate-200">Del</kbd> để xóa.</p>
           </div>
           <div class="flex items-center gap-1.5 flex-wrap">
-            <button type="button" onclick="phProteusToolbarAction('clear')" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-xs font-bold">📄 Mạch trống (Sandbox mới)</button>
-            <button type="button" onclick="phProteusToolbarAction('undo')" ${!(c.undoStack && c.undoStack.length) ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 text-xs">↩ Hoàn tác (${c.undoStack ? c.undoStack.length : 0})</button>
+            <button type="button" onclick="phProteusToolbarAction('clear')" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-xs font-bold">📄 Mạch trống</button>
+            <button type="button" onclick="phProteusToolbarAction('undo')" ${!(c.undoStack && c.undoStack.length) ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 text-xs" title="Hoàn tác (Ctrl+Z)">↩ (${c.undoStack ? c.undoStack.length : 0})</button>
+            <button type="button" onclick="phProteusToolbarAction('redo')" ${!(c.redoStack && c.redoStack.length) ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 text-xs" title="Làm lại (Ctrl+Y)">↪ (${c.redoStack ? c.redoStack.length : 0})</button>
           </div>
         </div>
 
@@ -1784,20 +2260,21 @@ function phRenderProteusSandbox(bp, alreadySolved) {
         <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-xs">
           <button type="button" onclick="phProteusToolbarAction('pulseAll')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⚡ Xung CLK ↑</button>
           <button type="button" onclick="phProteusToolbarAction('toggleAutoClk')" class="px-2.5 py-1.5 rounded-lg ${c.autoClk ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-200 border border-slate-700'} font-semibold">${c.autoClk ? '⏸ Dừng CLK' : '▶ Auto CLK'}</button>
-          ${selNode ? `
-            <span class="text-[11px] font-mono text-sky-300 px-2 py-1 rounded bg-sky-950/60 border border-sky-500/30">Đang chọn: ${phPrEsc(selModel?.code || selNode.type)}</span>
-            <button type="button" onclick="phProteusToolbarAction('dupNode')" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 font-semibold">📋 Nhân bản</button>
-            <button type="button" onclick="phProteusToolbarAction('deleteNode')" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold">🗑 Xóa IC (Del)</button>
-          ` : `<span class="text-[11px] text-slate-500">Bấm chọn 1 IC để nhân bản hoặc bấm × / phím Del để xóa nhanh</span>`}
+          <button type="button" onclick="phProteusToolbarAction('selectAll')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700" title="Chọn tất cả (Ctrl+A)">Chọn hết</button>
+          ${selIds.length > 0 ? `
+            <span class="text-[11px] font-mono text-sky-300 px-2 py-1 rounded bg-sky-950/60 border border-sky-500/30">${phPrEsc(selLabel)}</span>
+            <button type="button" onclick="phProteusToolbarAction('dupNode')" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 font-semibold" title="Nhân bản cả cụm (Ctrl+D)">📋 Nhân bản</button>
+            <button type="button" onclick="phProteusToolbarAction('deleteNode')" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold">🗑 Xóa (${selIds.length})</button>
+          ` : ''}
           <div class="flex items-center gap-1.5 ml-auto">
-            <button type="button" onclick="phProteusToolbarAction('save')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700">💾 Lưu mạch</button>
+            <button type="button" onclick="phProteusToolbarAction('save')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700">💾 Lưu</button>
             <button type="button" onclick="phProteusToolbarAction('loadSaved')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">📂 Mở lưu</button>
           </div>
         </div>
 
         ${c.selectedPin ? `
           <div class="px-3 py-1.5 rounded-lg bg-sky-950/60 border border-sky-400/60 text-xs text-sky-200 font-mono">
-            🔌 Đang nối từ: <b>${phPrEsc(c.selectedPin.nodeId)}.${phPrEsc(c.selectedPin.pinId)}</b> → Bấm chân đích để nối dây (hoặc bấm lại / nhấn Esc để hủy).
+            🔌 Đang nối từ: <b>${phPrEsc(c.selectedPin.nodeId)}.${phPrEsc(c.selectedPin.pinId)}</b> → Di chuột và bấm chân đích để nối dây (nhấn Esc để hủy).
           </div>
         ` : ''}
         ${c.warnings.length ? `
@@ -1807,8 +2284,24 @@ function phRenderProteusSandbox(bp, alreadySolved) {
         ` : ''}
       </div>
 
-      <!-- 2. Schematic Canvas -->
-      <div class="bg-[#070b14] border border-slate-800 rounded-2xl p-2 overflow-x-auto">
+      <!-- 2. Infinite Pan/Zoom/Marquee Schematic Canvas with Floating HUD -->
+      <div class="relative bg-[#070b14] border border-slate-800 rounded-2xl overflow-hidden">
+        <!-- Top-Left Tool Mode Switcher (Select Marquee vs Hand Pan) -->
+        <div class="absolute top-2.5 left-2.5 z-10 inline-flex rounded-xl bg-slate-900/90 backdrop-blur border border-slate-700 p-0.5 text-[11px] shadow-lg">
+          <button type="button" onclick="phProteusSetToolMode('select')" title="Chọn & kéo khoanh vùng nhiều IC (Phím V)"
+            class="px-2.5 py-1 rounded-lg font-bold transition ${phProteusToolMode === 'select' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:text-white'}">↖ Chọn vùng (V)</button>
+          <button type="button" onclick="phProteusSetToolMode('pan')" title="Kéo di chuyển toàn bộ bảng mạch (Phím H hoặc giữ Space / Chuột phải)"
+            class="px-2.5 py-1 rounded-lg font-bold transition ${phProteusToolMode === 'pan' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'}">✋ Kéo bảng (H)</button>
+        </div>
+
+        <!-- Bottom-Right Zoom & Fit HUD -->
+        <div class="absolute bottom-2.5 right-2.5 z-10 inline-flex items-center gap-1 rounded-xl bg-slate-900/90 backdrop-blur border border-slate-700 px-1.5 py-1 text-xs shadow-lg font-mono">
+          <button type="button" onclick="phProteusZoomAt(1/1.2)" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold" title="Thu nhỏ (-)">−</button>
+          <button id="phPrZoomBadge" type="button" onclick="phProteusGetCircuit().view.zoom=1; phProteusApplyViewBox(phProteusGetCircuit());" class="px-2 h-7 rounded-lg hover:bg-slate-800 text-sky-300 font-bold" title="Đặt lại 100%">${Math.round(v.zoom * 100)}%</button>
+          <button type="button" onclick="phProteusZoomAt(1.2)" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold" title="Phóng to (+)">+</button>
+          <button type="button" onclick="phProteusFitView()" class="px-2 h-7 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/40 font-sans text-[11px] font-bold" title="Căn vừa toàn bộ mạch (Phím 0)">⊡ Vừa khung</button>
+        </div>
+
         <div id="phProteusCanvasWrap">${phProteusRenderSvgHtml(c)}</div>
       </div>
 
@@ -1840,11 +2333,14 @@ function phRenderProteusSandbox(bp, alreadySolved) {
       </div>
 
       <div class="px-3 py-2 bg-slate-900/70 border border-slate-800 rounded-xl text-[11px] text-slate-400 flex flex-wrap gap-3 justify-between">
-        <span>Màu dây: <b class="text-emerald-400">Xanh lá = 1 (+5V)</b> • <b class="text-slate-400">Xám = 0</b> • <b class="text-amber-400">Vàng đứt = Hi-Z</b> • <b class="text-sky-400">Xanh dương = +V</b> • <b class="text-violet-400">Tím = -V</b> • <b class="text-rose-400">Đỏ = Xung đột / Bão hòa!</b></span>
+        <span>Phím tắt: <b class="text-slate-200">V</b> Chọn vùng • <b class="text-slate-200">H / Space</b> Kéo bảng • <b class="text-slate-200">+ / − / 0</b> Zoom & Vừa khung • <b class="text-slate-200">Ctrl+A/C/V/D/Z/Y</b> • <b class="text-slate-200">←↑→↓</b> Dịch 10px • <b class="text-slate-200">Del</b> Xóa</span>
         <span class="font-mono text-slate-300">IC/Khối: ${c.nodes.length} • Dây nối: ${c.wires.length}</span>
       </div>
     </div>
   `;
 }
 
-function phProteusMountSandbox() { phProteusBindKeyboardOnce(); }
+function phProteusMountSandbox() {
+  phProteusBindKeyboardOnce();
+  phProteusAttachSvgEvents();
+}
