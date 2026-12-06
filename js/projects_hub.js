@@ -125,6 +125,29 @@ function phSafeUrl(url) {
   return /^https?:\/\//i.test(s) ? s : '';
 }
 
+let _phToastTimer = null;
+function phShowToast(msg) {
+  if (typeof showKdbToast === 'function') {
+    showKdbToast(msg);
+    return;
+  }
+  if (typeof document === 'undefined' || !document.body) return;
+  let el = document.getElementById('phTransientToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'phTransientToast';
+    el.className = 'fixed bottom-5 right-5 z-[90] max-w-sm px-4 py-2.5 rounded-xl bg-slate-900/95 border border-emerald-500/50 text-emerald-200 text-xs font-semibold shadow-2xl backdrop-blur transition-opacity';
+    document.body.appendChild(el);
+  }
+  el.textContent = String(msg || '');
+  el.style.opacity = '1';
+  el.style.display = 'block';
+  clearTimeout(_phToastTimer);
+  _phToastTimer = setTimeout(() => {
+    if (el) el.style.display = 'none';
+  }, 3200);
+}
+
 // ================= SMART WAREHOUSE MATCHING (KHO IC ↔ BOM / IC TRA CỨU) =================
 function phNormalizeIcToken(raw) {
   let s = String(raw || '').toUpperCase().trim();
@@ -234,6 +257,14 @@ function phMatchIcToInventory(icProfile, bp) {
   return phMatchCodesToWarehouse(codes, st.linkedWarehouseProject || '', icProfile.pkg || '');
 }
 
+function phEvalBomRow(b, st) {
+  const inv = phMatchBomToInventory(b, st?.linkedWarehouseProject || '');
+  const bought = !!(st?.bomBought && st.bomBought[b.id]);
+  const isReady = (inv.found && (inv.needed === 0 || inv.totalAvailable >= inv.needed)) || bought;
+  const isMissing = !isReady;
+  return { b, inv, bought, isReady, isMissing };
+}
+
 // ================= PROJECT STATS & PROGRESS =================
 function phComputeProjectStats(bp) {
   const st = phGetProjectState(bp.id);
@@ -253,16 +284,10 @@ function phComputeProjectStats(bp) {
   let bomMissingCount = 0;
   let bomInUseTotal = 0;
   (bp.bomItems || []).forEach(b => {
-    const m = phMatchBomToInventory(b, st.linkedWarehouseProject);
-    const bought = !!st.bomBought[b.id];
-    bomInUseTotal += m.totalInUse;
-    if (m.found && (m.needed === 0 || m.totalAvailable >= m.needed)) {
-      bomReadyCount++;
-    } else if (bought && !m.found) {
-      bomReadyCount++;
-    } else if (!m.found || m.deficit > 0) {
-      bomMissingCount++;
-    }
+    const row = phEvalBomRow(b, st);
+    bomInUseTotal += row.inv.totalInUse;
+    if (row.isReady) bomReadyCount++;
+    else bomMissingCount++;
   });
 
   const taskPct = allTasks.length > 0 ? Math.round((doneTasks / allTasks.length) * 100) : 0;
@@ -453,9 +478,12 @@ function renderProjectsWorkspace() {
             <button type="button" onclick="openBomModal('${phEsc(st.linkedWarehouseProject).replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-xs font-medium flex items-center gap-1.5 transition">
               <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i> Bảng BoM Kho
             </button>
-            <a href="${phEsc(bp.notionUrl)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition">
+            <a href="${phEsc(phSafeUrl(bp.notionUrl))}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition">
               <i data-lucide="external-link" class="w-3.5 h-3.5 text-amber-400"></i> Mở Notion
             </a>
+            <button type="button" onclick="phCopyProgressReport()" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-xs font-medium flex items-center gap-1.5 transition" title="Sao chép báo cáo tiến độ Markdown (dán vào Notion / báo cáo Lab)">
+              <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i> Copy Báo Cáo
+            </button>
           </div>
         </div>
 
@@ -648,7 +676,7 @@ function phRenderOverviewTab(bp, st) {
                       </div>
                       <p class="text-[11px] text-slate-400 mt-1 truncate">DoD: ${phEsc(t.dod)}</p>
                     </div>
-                    <button type="button" onclick="phSelectSubTab('checklist')" class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono">
+                    <button type="button" onclick="phOpenRoadmapTask('${phEsc(t.id)}')" class="shrink-0 text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono">
                       ${doneS}/${(t.steps || []).length}
                     </button>
                   </div>
@@ -681,8 +709,62 @@ function phRenderOverviewTab(bp, st) {
   `;
 }
 
+function phOpenRoadmapTask(taskId) {
+  const bp = phGetBlueprint(phActiveProjectId);
+  phChecklistView = 'roadmap';
+  phChecklistPhaseFilter = 'all';
+  phChecklistStatusFilter = 'all';
+  if (bp) phDetailsOpenMap[`task_${bp.id}_${taskId}`] = true;
+  phSelectSubTab('checklist');
+  setTimeout(() => {
+    const card = document.getElementById(`phTaskCard_${taskId}`);
+    if (card && typeof card.scrollIntoView === 'function') {
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, 40);
+}
+
+function phBuildProgressReportText(bp) {
+  const target = bp || phGetBlueprint(phActiveProjectId);
+  if (!target) return '';
+  const st = phGetProjectState(target.id);
+  const stats = phComputeProjectStats(target);
+  const missingRows = (target.bomItems || []).map(b => phEvalBomRow(b, st)).filter(r => r.isMissing);
+  const activeNotes = stats.allTasks
+    .filter(t => String(st.taskNotes[t.id] || '').trim().length > 0)
+    .map(t => `- **${t.title}** (${st.taskStatus[t.id] || t.defaultStatus}): ${String(st.taskNotes[t.id]).trim()}`);
+  const lines = [
+    `# Báo cáo Tiến độ Lab — ${target.title}`,
+    `- **Roadmap:** ${stats.doneTasks}/${stats.allTasks.length} việc (${stats.taskPct}%) • ${stats.doneSteps}/${stats.totalSteps} bước con`,
+    `- **An toàn trước bật nguồn:** ${stats.safetyDone}/${stats.safetyTotal}`,
+    `- **Nghiệm thu phần cứng:** ${stats.accDone}/${stats.accTotal}`,
+    `- **BOM ↔ Kho IC:** ${stats.bomReadyCount}/${stats.bomTotal} đủ (${stats.bomMissingCount} mục thiếu • ${stats.bomInUseTotal} linh kiện đang cắm mạch)`,
+    '',
+    '## Mục BOM còn thiếu / chưa có',
+    ...(missingRows.length
+      ? missingRows.map((r, i) => `${i + 1}. ${r.b.name} [${r.b.pkg}] — ${r.inv.found ? `Thiếu ${r.inv.deficit} (có ${r.inv.totalAvailable}/${r.b.qtyNeeded})` : `Cần ${r.b.qtyLabel}`}`)
+      : ['- Đã đủ toàn bộ BOM!']),
+    '',
+    '## Ghi chú Bench / Kết quả đo',
+    ...(activeNotes.length ? activeNotes : ['- Chưa có ghi chú đo đạc.'])
+  ];
+  return lines.join('\n');
+}
+
+function phCopyProgressReport() {
+  const text = phBuildProgressReportText();
+  if (!text) return;
+  if (navigator?.clipboard?.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => phShowToast('Đã sao chép Báo cáo Tiến độ Markdown vào Clipboard!'))
+      .catch(() => { if (typeof prompt === 'function') prompt('Copy báo cáo:', text); });
+  } else {
+    phShowToast('Đã tạo báo cáo tiến độ (Clipboard không khả dụng).');
+  }
+}
+
 // ================= TAB 2: LÝ THUYẾT & SỔ TAY PDF =================
-function phRenderTheoryTab(bp, st) {
+function phRenderTheoryListInner(bp, st) {
   const q = phTheoryQuery.trim().toLowerCase();
   const sections = (bp.theorySections || []).filter(sec => {
     if (!q) return true;
@@ -696,16 +778,127 @@ function phRenderTheoryTab(bp, st) {
     return blob.includes(q);
   });
 
+  if (sections.length === 0) {
+    return `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">Không tìm thấy mục lý thuyết nào khớp "${phEsc(phTheoryQuery)}".</div>`;
+  }
+  return sections.map((sec, idx) => {
+    const detKey = `theory_${bp.id}_${sec.id}`;
+    const hasSaved = Object.prototype.hasOwnProperty.call(phDetailsOpenMap, detKey);
+    const isOpen = !!q || (hasSaved ? phDetailsOpenMap[detKey] : (phTheoryAllOpen || idx === 0));
+    return `
+      <details id="phTheorySec_${sec.id}" data-ph-det-key="${phEsc(detKey)}" ${isOpen ? 'open' : ''} class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+        <summary class="ph-summary px-4 py-3.5 cursor-pointer hover:bg-slate-800/50 transition select-none flex items-center gap-2.5">
+          <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">${phEsc(sec.chapter)}</span>
+          <span class="font-bold text-sm text-white flex-1">${phEsc(sec.title)}</span>
+          <span class="text-[11px] text-slate-400 hidden md:inline max-w-xs truncate">${phEsc(sec.summary)}</span>
+        </summary>
+        <div class="p-4 pt-2 border-t border-slate-800/80 flex flex-col gap-4 text-xs text-slate-200 leading-relaxed">
+          <p class="text-slate-400">${phEsc(sec.summary)}</p>
+
+          ${(sec.formulas || []).length ? `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              ${sec.formulas.map(f => `
+                <div class="bg-slate-950/90 border border-indigo-500/30 rounded-xl p-3">
+                  <div class="text-[11px] font-semibold text-indigo-300 mb-1">${phEsc(f.label)}</div>
+                  <div class="font-mono text-xs text-emerald-300 break-words">${phEsc(f.expr)}</div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          ${(sec.blocks || []).map(blk => `
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5">
+              <h4 class="font-bold text-xs text-sky-300 mb-2">${phEsc(blk.heading)}</h4>
+              <ul class="space-y-1.5 text-slate-200">
+                ${(blk.bullets || []).map(b => `<li class="flex items-start gap-2"><span class="text-sky-400 mt-0.5">•</span><span>${phEsc(b)}</span></li>`).join('')}
+              </ul>
+            </div>
+          `).join('')}
+
+          ${(sec.tables || []).map((tbl) => `
+            <div class="ph-table-wrap bg-slate-950/60 border border-slate-800 rounded-xl" tabindex="0" role="region" aria-label="${phEsc(tbl.caption)}">
+              <table class="w-full text-left border-collapse text-xs">
+                <caption class="text-left px-3 py-2 font-bold text-amber-300 bg-slate-900/90 border-b border-slate-800">${phEsc(tbl.caption)}</caption>
+                <thead>
+                  <tr class="bg-slate-900 text-slate-300 border-b border-slate-800">
+                    ${tbl.headers.map(h => `<th class="px-3 py-2 font-semibold whitespace-nowrap">${phEsc(h)}</th>`).join('')}
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800/80">
+                  ${tbl.rows.map(row => `
+                    <tr class="hover:bg-slate-800/40">
+                      ${row.map((cell, cIdx) => cIdx === 0
+                        ? `<th class="px-3 py-2 font-semibold text-white align-top">${phEsc(cell)}</th>`
+                        : `<td class="px-3 py-2 text-slate-300 align-top" data-label="${phEsc(tbl.headers[cIdx] || '')}">${phEsc(cell)}</td>`
+                      ).join('')}
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `).join('')}
+
+          ${(sec.interactiveDiagrams || []).length ? `
+            <div class="flex flex-col gap-3">
+              ${sec.interactiveDiagrams.map(diagId => `
+                <div id="phDiagMount_${phEsc(diagId)}" data-ph-diag="${phEsc(diagId)}" class="rounded-xl overflow-hidden"></div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          ${(sec.schematics || []).map((sch, sIdx) => {
+            const asciiDetKey = `ascii_${bp.id}_${sec.id}_${sIdx}`;
+            const hasInteractive = (sec.interactiveDiagrams || []).length > 0;
+            const asciiOpen = Object.prototype.hasOwnProperty.call(phDetailsOpenMap, asciiDetKey)
+              ? phDetailsOpenMap[asciiDetKey]
+              : !hasInteractive;
+            return `
+              <details data-ph-det-key="${phEsc(asciiDetKey)}" ${asciiOpen ? 'open' : ''} class="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
+                <summary class="ph-summary px-3 py-2 bg-slate-900/90 hover:bg-slate-800/80 cursor-pointer select-none flex items-center justify-between gap-2 text-xs">
+                  <span class="font-bold text-emerald-300">${hasInteractive ? `Xem sơ đồ ASCII gốc & Copy — ${phEsc(sch.title)}` : phEsc(sch.title)}</span>
+                  <span class="text-[11px] text-slate-400">Nhấn để mở/thu gọn</span>
+                </summary>
+                <div class="border-t border-slate-800">
+                  <div class="flex items-center justify-end px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/80">
+                    <button type="button" onclick="phCopyTextById('phSch_${sec.id}_${sIdx}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] flex items-center gap-1">
+                      <i data-lucide="copy" class="w-3 h-3"></i> Copy sơ đồ
+                    </button>
+                  </div>
+                  <pre id="phSch_${sec.id}_${sIdx}" class="p-3 overflow-x-auto text-[11px] leading-snug font-mono text-emerald-200/95">${phEsc(sch.code)}</pre>
+                </div>
+              </details>
+            `;
+          }).join('')}
+        </div>
+      </details>
+    `;
+  }).join('');
+}
+
+function phRefreshTheoryListOnly() {
+  const bp = phGetBlueprint(phActiveProjectId);
+  const mount = document.getElementById('phTheoryListMount');
+  const clearBtn = document.getElementById('phTheoryClearBtn');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !phTheoryQuery);
+  if (!mount || !bp) { renderProjectsWorkspace(); return; }
+  mount.innerHTML = phRenderTheoryListInner(bp, phGetProjectState(bp.id));
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+  if (typeof phMountTheoryDiagrams === 'function') phMountTheoryDiagrams(bp.id);
+}
+
+function phRenderTheoryTab(bp, st) {
   return `
     <div class="flex flex-col gap-3">
-      <!-- Search & Chapter Jump -->
+      <!-- Search & Chapter Jump (kept stable for Vietnamese IME composition!) -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5">
         <div class="flex flex-col sm:flex-row gap-2">
           <div class="relative flex-1">
             <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
-            <input id="phTheorySearchInput" type="text" value="${phEsc(phTheoryQuery)}" oninput="phTheoryQuery=this.value; renderProjectsWorkspace();"
+            <input id="phTheorySearchInput" type="text" value="${phEsc(phTheoryQuery)}" oninput="phTheoryQuery=this.value; phRefreshTheoryListOnly();"
               placeholder="Tìm trong sổ tay PDF (VD: Tri-State, 6264, 74LS195, Kelvin, AD633, Opcode, Chua)..."
-              class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500">
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-8 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500">
+            <button id="phTheoryClearBtn" type="button" onclick="phTheoryQuery=''; const inp=document.getElementById('phTheorySearchInput'); if(inp){inp.value='';inp.focus();} phRefreshTheoryListOnly();"
+              class="${phTheoryQuery ? '' : 'hidden'} absolute right-2 top-1.5 w-5 h-5 rounded text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-bold" title="Xóa tìm kiếm">×</button>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <button type="button" onclick="phToggleAllTheory(!phTheoryAllOpen)" aria-expanded="${phTheoryAllOpen ? 'true' : 'false'}"
@@ -724,101 +917,8 @@ function phRenderTheoryTab(bp, st) {
       </div>
 
       <!-- Theory Accordions (Accessible native <details>/<summary>, NO headings inside <summary>) -->
-      <section class="ph-accordion flex flex-col gap-3" aria-label="Nội dung sổ tay lý thuyết ${phEsc(bp.shortName)}">
-        ${sections.length === 0
-          ? `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">Không tìm thấy mục lý thuyết nào khớp "${phEsc(phTheoryQuery)}".</div>`
-          : sections.map((sec, idx) => {
-            const detKey = `theory_${bp.id}_${sec.id}`;
-            const hasSaved = Object.prototype.hasOwnProperty.call(phDetailsOpenMap, detKey);
-            const isOpen = !!q || (hasSaved ? phDetailsOpenMap[detKey] : (phTheoryAllOpen || idx === 0));
-            return `
-              <details id="phTheorySec_${sec.id}" data-ph-det-key="${phEsc(detKey)}" ${isOpen ? 'open' : ''} class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-                <summary class="ph-summary px-4 py-3.5 cursor-pointer hover:bg-slate-800/50 transition select-none flex items-center gap-2.5">
-                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">${phEsc(sec.chapter)}</span>
-                  <span class="font-bold text-sm text-white flex-1">${phEsc(sec.title)}</span>
-                  <span class="text-[11px] text-slate-400 hidden md:inline max-w-xs truncate">${phEsc(sec.summary)}</span>
-                </summary>
-                <div class="p-4 pt-2 border-t border-slate-800/80 flex flex-col gap-4 text-xs text-slate-200 leading-relaxed">
-                  <p class="text-slate-400">${phEsc(sec.summary)}</p>
-
-                  ${(sec.formulas || []).length ? `
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      ${sec.formulas.map(f => `
-                        <div class="bg-slate-950/90 border border-indigo-500/30 rounded-xl p-3">
-                          <div class="text-[11px] font-semibold text-indigo-300 mb-1">${phEsc(f.label)}</div>
-                          <div class="font-mono text-xs text-emerald-300 break-words">${phEsc(f.expr)}</div>
-                        </div>
-                      `).join('')}
-                    </div>
-                  ` : ''}
-
-                  ${(sec.blocks || []).map(blk => `
-                    <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5">
-                      <h4 class="font-bold text-xs text-sky-300 mb-2">${phEsc(blk.heading)}</h4>
-                      <ul class="space-y-1.5 text-slate-200">
-                        ${(blk.bullets || []).map(b => `<li class="flex items-start gap-2"><span class="text-sky-400 mt-0.5">•</span><span>${phEsc(b)}</span></li>`).join('')}
-                      </ul>
-                    </div>
-                  `).join('')}
-
-                  ${(sec.tables || []).map((tbl, tIdx) => `
-                    <div class="ph-table-wrap bg-slate-950/60 border border-slate-800 rounded-xl" tabindex="0" role="region" aria-label="${phEsc(tbl.caption)}">
-                      <table class="w-full text-left border-collapse text-xs">
-                        <caption class="text-left px-3 py-2 font-bold text-amber-300 bg-slate-900/90 border-b border-slate-800">${phEsc(tbl.caption)}</caption>
-                        <thead>
-                          <tr class="bg-slate-900 text-slate-300 border-b border-slate-800">
-                            ${tbl.headers.map(h => `<th class="px-3 py-2 font-semibold whitespace-nowrap">${phEsc(h)}</th>`).join('')}
-                          </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-800/80">
-                          ${tbl.rows.map(row => `
-                            <tr class="hover:bg-slate-800/40">
-                              ${row.map((cell, cIdx) => cIdx === 0
-                                ? `<th class="px-3 py-2 font-semibold text-white align-top">${phEsc(cell)}</th>`
-                                : `<td class="px-3 py-2 text-slate-300 align-top" data-label="${phEsc(tbl.headers[cIdx] || '')}">${phEsc(cell)}</td>`
-                              ).join('')}
-                            </tr>
-                          `).join('')}
-                        </tbody>
-                      </table>
-                    </div>
-                  `).join('')}
-
-                  ${(sec.interactiveDiagrams || []).length ? `
-                    <div class="flex flex-col gap-3">
-                      ${sec.interactiveDiagrams.map(diagId => `
-                        <div id="phDiagMount_${phEsc(diagId)}" data-ph-diag="${phEsc(diagId)}" class="rounded-xl overflow-hidden"></div>
-                      `).join('')}
-                    </div>
-                  ` : ''}
-
-                  ${(sec.schematics || []).map((sch, sIdx) => {
-                    const asciiDetKey = `ascii_${bp.id}_${sec.id}_${sIdx}`;
-                    const hasInteractive = (sec.interactiveDiagrams || []).length > 0;
-                    const asciiOpen = Object.prototype.hasOwnProperty.call(phDetailsOpenMap, asciiDetKey)
-                      ? phDetailsOpenMap[asciiDetKey]
-                      : !hasInteractive;
-                    return `
-                      <details data-ph-det-key="${phEsc(asciiDetKey)}" ${asciiOpen ? 'open' : ''} class="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
-                        <summary class="ph-summary px-3 py-2 bg-slate-900/90 hover:bg-slate-800/80 cursor-pointer select-none flex items-center justify-between gap-2 text-xs">
-                          <span class="font-bold text-emerald-300">${hasInteractive ? `Xem sơ đồ ASCII gốc & Copy — ${phEsc(sch.title)}` : phEsc(sch.title)}</span>
-                          <span class="text-[11px] text-slate-400">Nhấn để mở/thu gọn</span>
-                        </summary>
-                        <div class="border-t border-slate-800">
-                          <div class="flex items-center justify-end px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/80">
-                            <button type="button" onclick="phCopyTextById('phSch_${sec.id}_${sIdx}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] flex items-center gap-1">
-                              <i data-lucide="copy" class="w-3 h-3"></i> Copy sơ đồ
-                            </button>
-                          </div>
-                          <pre id="phSch_${sec.id}_${sIdx}" class="p-3 overflow-x-auto text-[11px] leading-snug font-mono text-emerald-200/95">${phEsc(sch.code)}</pre>
-                        </div>
-                      </details>
-                    `;
-                  }).join('')}
-                </div>
-              </details>
-            `;
-          }).join('')}
+      <section id="phTheoryListMount" class="ph-accordion flex flex-col gap-3" aria-label="Nội dung sổ tay lý thuyết ${phEsc(bp.shortName)}">
+        ${phRenderTheoryListInner(bp, st)}
       </section>
     </div>
   `;
@@ -836,10 +936,19 @@ function phToggleAllTheory(expand) {
 }
 
 function phJumpTheorySection(secId) {
-  const el = document.getElementById(`phTheorySec_${secId}`);
+  let el = document.getElementById(`phTheorySec_${secId}`);
+  if (!el && phTheoryQuery) {
+    phTheoryQuery = '';
+    const inp = document.getElementById('phTheorySearchInput');
+    if (inp) inp.value = '';
+    phRefreshTheoryListOnly();
+    el = document.getElementById(`phTheorySec_${secId}`);
+  }
   if (el) {
     el.open = true;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const bp = phGetBlueprint(phActiveProjectId);
+    if (bp) phDetailsOpenMap[`theory_${bp.id}_${secId}`] = true;
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 }
 
@@ -848,25 +957,17 @@ function phCopyTextById(elId) {
   if (!el) return;
   const text = el.textContent || '';
   navigator.clipboard?.writeText(text).then(() => {
-    if (typeof showKdbToast === 'function') showKdbToast('Đã sao chép sơ đồ vào Clipboard!');
-    else alert('Đã sao chép!');
-  }).catch(() => prompt('Copy nội dung:', text));
+    phShowToast('Đã sao chép sơ đồ vào Clipboard!');
+  }).catch(() => { if (typeof prompt === 'function') prompt('Copy nội dung:', text); });
 }
 
 // ================= TAB 3: LINH KIỆN & KHO IC =================
-function phRenderBomTab(bp, st) {
+function phRenderBomTableInner(bp, st) {
   const q = phBomSearch.trim().toLowerCase();
-  const rows = (bp.bomItems || []).map(b => {
-    const inv = phMatchBomToInventory(b, st.linkedWarehouseProject);
-    const bought = !!st.bomBought[b.id];
-    const isReady = inv.found && (inv.needed === 0 || inv.totalAvailable >= inv.needed);
-    const isMissing = !isReady && !bought;
-    return { b, inv, bought, isReady, isMissing };
-  });
-
+  const rows = (bp.bomItems || []).map(b => phEvalBomRow(b, st));
   const filtered = rows.filter(({ b, inv, bought, isReady, isMissing }) => {
-    if (phBomFilter === 'missing' && !isMissing && inv.deficit === 0) return false;
-    if (phBomFilter === 'ready' && !isReady && !bought) return false;
+    if (phBomFilter === 'missing' && !isMissing) return false;
+    if (phBomFilter === 'ready' && !isReady) return false;
     if (phBomFilter === 'inuse' && inv.totalInUse <= 0) return false;
     if (q) {
       const hay = `${b.name} ${b.group} ${b.pkg} ${b.module} ${b.note} ${inv.primaryPart?.name || ''}`.toLowerCase();
@@ -875,9 +976,121 @@ function phRenderBomTab(bp, st) {
     return true;
   });
 
+  return `
+    <table class="w-full text-left border-collapse text-xs">
+      <thead>
+        <tr class="bg-slate-950/90 text-slate-400 border-b border-slate-800">
+          <th class="py-2.5 px-3 font-semibold">Linh kiện & Module</th>
+          <th class="py-2.5 px-2 font-semibold text-center">Cần</th>
+          <th class="py-2.5 px-2 font-semibold">Đối chiếu Kho IC</th>
+          <th class="py-2.5 px-2 font-semibold text-center">Trong hộp / Cắm</th>
+          <th class="py-2.5 px-2 font-semibold text-center">Tình trạng</th>
+          <th class="py-2.5 px-3 font-semibold text-right">Thao tác nhanh</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800/80">
+        ${filtered.length === 0 ? `
+          <tr><td colspan="6" class="py-8 text-center text-slate-500">Không có linh kiện nào khớp bộ lọc.</td></tr>
+        ` : filtered.map(({ b, inv, bought }) => {
+          const p = inv.primaryPart;
+          let statusBadge = '';
+          if (inv.found && (inv.needed === 0 || inv.totalAvailable >= inv.needed)) {
+            statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">✓ Đủ dùng${inv.variantOnly ? ' (Họ thay thế)' : ''}</span>`;
+          } else if (bought) {
+            statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-semibold">✓ Đã đánh dấu có</span>`;
+          } else if (inv.found && inv.deficit > 0) {
+            statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">Thiếu ${inv.deficit}</span>`;
+          } else {
+            statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">Chưa có trong kho</span>`;
+          }
+
+          const khoHtml = p ? `
+            <div class="flex flex-col gap-0.5">
+              <span class="font-mono font-semibold text-emerald-300">${phEsc(p.name)}</span>
+              ${p.boxId ? `
+                <button type="button" onclick="locateInBox('${phEsc(p.boxId)}','${phEsc(p.cell)}','${phEsc(p.subCell || '')}')" class="text-[11px] text-amber-300 hover:underline flex items-center gap-1 text-left">
+                  <i data-lucide="map-pin" class="w-3 h-3 shrink-0"></i>
+                  <span class="truncate max-w-[170px]">${phEsc(p.location || 'Đã lưu kho')}</span>
+                </button>
+              ` : `<span class="text-[11px] text-amber-400">Chưa xếp ô hộp</span>`}
+            </div>
+          ` : `<span class="text-[11px] text-slate-500">Chưa tìm thấy trong Kho IC</span>`;
+
+          const qtyHtml = p ? `
+            <div class="inline-flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-lg p-0.5">
+              <button type="button" onclick="phAdjustBomPartBoard('${phEsc(p.id)}','to_box','${phEsc(b.id)}')" class="w-5 h-5 rounded hover:bg-slate-800 text-slate-300 font-bold" title="Rút 1 về hộp">-</button>
+              <span class="font-mono font-bold px-1 text-emerald-400" title="Trong hộp">${inv.totalInBox}</span>
+              <span class="text-slate-600">/</span>
+              <span class="font-mono font-bold px-1 text-sky-400" title="Đang cắm">${inv.totalInUse}</span>
+              <button type="button" onclick="phAdjustBomPartBoard('${phEsc(p.id)}','to_board','${phEsc(b.id)}')" class="w-5 h-5 rounded hover:bg-slate-800 text-slate-300 font-bold" title="Cắm thêm 1 lên mạch">+</button>
+            </div>
+          ` : `<span class="text-slate-500 font-mono">0 / 0</span>`;
+
+          return `
+            <tr class="hover:bg-slate-800/35 transition">
+              <th class="py-2.5 px-3 align-top font-normal">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" ${bought ? 'checked' : ''} onchange="phToggleBomBought('${b.id}', this.checked)" class="rounded accent-emerald-500" title="Đánh dấu đã có / đã mua">
+                    <span class="font-bold text-white">${phEsc(b.name)}</span>
+                  </label>
+                  <span class="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300">${phEsc(b.pkg)}</span>
+                  ${b.critical ? `<span class="text-[10px] px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">Lưu ý</span>` : ''}
+                </div>
+                <div class="text-[11px] text-sky-300/90 mt-0.5">${phEsc(b.group)} • ${phEsc(b.module)}</div>
+                <div class="text-[11px] text-slate-400 mt-0.5">${phEsc(b.note)}</div>
+              </th>
+              <td class="py-2.5 px-2 text-center align-top font-mono font-bold text-slate-200" data-label="Cần">${phEsc(b.qtyLabel)}</td>
+              <td class="py-2.5 px-2 align-top" data-label="Kho IC">${khoHtml}</td>
+              <td class="py-2.5 px-2 text-center align-top" data-label="Hộp / Cắm">${qtyHtml}</td>
+              <td class="py-2.5 px-2 text-center align-top" data-label="Tình trạng">${statusBadge}</td>
+              <td class="py-2.5 px-3 text-right align-top" data-label="Thao tác">
+                <div class="inline-flex items-center gap-1 flex-wrap justify-end">
+                  ${b.icId ? `
+                    <button type="button" onclick="phJumpToIc('${b.icId}')" class="px-2 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 border border-violet-500/30 text-[11px] font-medium flex items-center gap-1" title="Xem sơ đồ chân SVG & dây nối">
+                      <i data-lucide="cpu" class="w-3 h-3"></i> Chân IC
+                    </button>
+                  ` : ''}
+                  ${p ? `
+                    <button type="button" onclick="openPinoutModal('${phEsc(p.id)}')" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300" title="Pinout & Datasheet trong kho">
+                      <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
+                    </button>
+                    <button type="button" onclick="openBuyModal('${phEsc(p.id)}')" class="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30" title="So sánh giá & Mua 4 Shop">
+                      <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i>
+                    </button>
+                  ` : `
+                    <button type="button" onclick="phAddBomItemToWarehouse('${b.id}')" class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium" title="Thêm vào Kho IC (tab Cần mua)">
+                      + Kho
+                    </button>
+                    <button type="button" onclick="openBuyModalForExternal('${phEsc(b.name.split('(')[0].trim()).replace(/'/g, "\\'")}')" class="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30" title="Tìm mua 4 Shop">
+                      <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i>
+                    </button>
+                  `}
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function phRefreshBomTableOnly() {
+  const bp = phGetBlueprint(phActiveProjectId);
+  const mount = document.getElementById('phBomTableMount');
+  const clearBtn = document.getElementById('phBomClearBtn');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !phBomSearch);
+  if (!mount || !bp) { renderProjectsWorkspace(); return; }
+  mount.innerHTML = phRenderBomTableInner(bp, phGetProjectState(bp.id));
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+function phRenderBomTab(bp, st) {
+  const rows = (bp.bomItems || []).map(b => phEvalBomRow(b, st));
   const totalTypes = rows.length;
-  const readyCount = rows.filter(r => r.isReady || r.bought).length;
-  const needActionCount = rows.filter(r => !r.inv.found || r.inv.deficit > 0).length;
+  const readyCount = rows.filter(r => r.isReady).length;
+  const missingCount = rows.filter(r => r.isMissing).length;
   const totalPlugged = rows.reduce((s, r) => s + r.inv.totalInUse, 0);
 
   return `
@@ -890,12 +1103,12 @@ function phRenderBomTab(bp, st) {
             <div class="text-lg font-bold text-white">${totalTypes}</div>
           </div>
           <div class="bg-slate-950/80 border border-emerald-500/25 rounded-xl p-2.5">
-            <div class="text-[11px] text-slate-400">Đã có / Đã mua</div>
+            <div class="text-[11px] text-slate-400">Đã đủ / Đã mua</div>
             <div class="text-lg font-bold text-emerald-400">${readyCount}/${totalTypes}</div>
           </div>
           <div class="bg-slate-950/80 border border-rose-500/25 rounded-xl p-2.5">
-            <div class="text-[11px] text-slate-400">Thiếu / Cần nhập kho</div>
-            <div class="text-lg font-bold text-rose-400">${needActionCount}</div>
+            <div class="text-[11px] text-slate-400">Thiếu / Cần mua</div>
+            <div class="text-lg font-bold text-rose-400">${missingCount}</div>
           </div>
           <div class="bg-slate-950/80 border border-sky-500/25 rounded-xl p-2.5">
             <div class="text-[11px] text-slate-400">Đang cắm mạch (Kho IC)</div>
@@ -906,9 +1119,9 @@ function phRenderBomTab(bp, st) {
         <div class="flex flex-col md:flex-row gap-2 items-stretch md:items-center justify-between">
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             ${[
-              ['all', 'Tất cả'],
-              ['missing', 'Thiếu / Cần mua'],
-              ['ready', 'Đủ / Đã đánh dấu'],
+              ['all', `Tất cả (${totalTypes})`],
+              ['missing', `Thiếu / Cần mua (${missingCount})`],
+              ['ready', `Đủ / Đã đánh dấu (${readyCount})`],
               ['inuse', 'Đang cắm mạch']
             ].map(([id, lbl]) => `
               <button type="button" onclick="phBomFilter='${id}'; renderProjectsWorkspace();" class="px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition ${phBomFilter === id ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}">
@@ -918,8 +1131,10 @@ function phRenderBomTab(bp, st) {
           </div>
           <div class="relative flex-1 max-w-sm">
             <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5"></i>
-            <input id="phBomSearchInput" type="text" value="${phEsc(phBomSearch)}" oninput="phBomSearch=this.value; renderProjectsWorkspace();" placeholder="Lọc linh kiện BOM (74LS245, AD633, 100nF...)"
-              class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500">
+            <input id="phBomSearchInput" type="text" value="${phEsc(phBomSearch)}" oninput="phBomSearch=this.value; phRefreshBomTableOnly();" placeholder="Lọc linh kiện BOM (74LS245, AD633, 100nF...)"
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-8 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500">
+            <button id="phBomClearBtn" type="button" onclick="phBomSearch=''; const inp=document.getElementById('phBomSearchInput'); if(inp){inp.value='';inp.focus();} phRefreshBomTableOnly();"
+              class="${phBomSearch ? '' : 'hidden'} absolute right-2 top-1.5 w-5 h-5 rounded text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-bold" title="Xóa bộ lọc">×</button>
           </div>
         </div>
 
@@ -937,103 +1152,8 @@ function phRenderBomTab(bp, st) {
       </div>
 
       <!-- BOM Table -->
-      <div class="ph-table-wrap bg-slate-900 border border-slate-800 rounded-2xl" tabindex="0" role="region" aria-label="Bảng kê vật tư BOM dự án ${phEsc(bp.shortName)}">
-        <table class="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr class="bg-slate-950/90 text-slate-400 border-b border-slate-800">
-              <th class="py-2.5 px-3 font-semibold">Linh kiện & Module</th>
-              <th class="py-2.5 px-2 font-semibold text-center">Cần</th>
-              <th class="py-2.5 px-2 font-semibold">Đối chiếu Kho IC</th>
-              <th class="py-2.5 px-2 font-semibold text-center">Trong hộp / Cắm</th>
-              <th class="py-2.5 px-2 font-semibold text-center">Tình trạng</th>
-              <th class="py-2.5 px-3 font-semibold text-right">Thao tác nhanh</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-800/80">
-            ${filtered.length === 0 ? `
-              <tr><td colspan="6" class="py-8 text-center text-slate-500">Không có linh kiện nào khớp bộ lọc.</td></tr>
-            ` : filtered.map(({ b, inv, bought }) => {
-              const p = inv.primaryPart;
-              let statusBadge = '';
-              if (inv.found && (inv.needed === 0 || inv.totalAvailable >= inv.needed)) {
-                statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">✓ Đủ dùng${inv.variantOnly ? ' (Họ thay thế)' : ''}</span>`;
-              } else if (inv.found && inv.deficit > 0) {
-                statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">Thiếu ${inv.deficit}</span>`;
-              } else if (bought) {
-                statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-semibold">Đã đánh dấu có</span>`;
-              } else {
-                statusBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">Chưa có trong kho</span>`;
-              }
-
-              const khoHtml = p ? `
-                <div class="flex flex-col gap-0.5">
-                  <span class="font-mono font-semibold text-emerald-300">${phEsc(p.name)}</span>
-                  ${p.boxId ? `
-                    <button type="button" onclick="locateInBox('${phEsc(p.boxId)}','${phEsc(p.cell)}','${phEsc(p.subCell || '')}')" class="text-[11px] text-amber-300 hover:underline flex items-center gap-1 text-left">
-                      <i data-lucide="map-pin" class="w-3 h-3 shrink-0"></i>
-                      <span class="truncate max-w-[170px]">${phEsc(p.location || 'Đã lưu kho')}</span>
-                    </button>
-                  ` : `<span class="text-[11px] text-amber-400">Chưa xếp ô hộp</span>`}
-                </div>
-              ` : `<span class="text-[11px] text-slate-500">Chưa tìm thấy trong Kho IC</span>`;
-
-              const qtyHtml = p ? `
-                <div class="inline-flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-lg p-0.5">
-                  <button type="button" onclick="phAdjustBomPartBoard('${phEsc(p.id)}','to_box')" class="w-5 h-5 rounded hover:bg-slate-800 text-slate-300 font-bold" title="Rút 1 về hộp">-</button>
-                  <span class="font-mono font-bold px-1 text-emerald-400" title="Trong hộp">${inv.totalInBox}</span>
-                  <span class="text-slate-600">/</span>
-                  <span class="font-mono font-bold px-1 text-sky-400" title="Đang cắm">${inv.totalInUse}</span>
-                  <button type="button" onclick="phAdjustBomPartBoard('${phEsc(p.id)}','to_board')" class="w-5 h-5 rounded hover:bg-slate-800 text-slate-300 font-bold" title="Cắm thêm 1 lên mạch">+</button>
-                </div>
-              ` : `<span class="text-slate-500 font-mono">0 / 0</span>`;
-
-              return `
-                <tr class="hover:bg-slate-800/35 transition">
-                  <th class="py-2.5 px-3 align-top font-normal">
-                    <div class="flex items-center gap-1.5 flex-wrap">
-                      <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input type="checkbox" ${bought ? 'checked' : ''} onchange="phToggleBomBought('${b.id}', this.checked)" class="rounded accent-emerald-500" title="Đánh dấu đã có / đã mua">
-                        <span class="font-bold text-white">${phEsc(b.name)}</span>
-                      </label>
-                      <span class="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300">${phEsc(b.pkg)}</span>
-                      ${b.critical ? `<span class="text-[10px] px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">Lưu ý</span>` : ''}
-                    </div>
-                    <div class="text-[11px] text-sky-300/90 mt-0.5">${phEsc(b.group)} • ${phEsc(b.module)}</div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">${phEsc(b.note)}</div>
-                  </th>
-                  <td class="py-2.5 px-2 text-center align-top font-mono font-bold text-slate-200" data-label="Cần">${phEsc(b.qtyLabel)}</td>
-                  <td class="py-2.5 px-2 align-top" data-label="Kho IC">${khoHtml}</td>
-                  <td class="py-2.5 px-2 text-center align-top" data-label="Hộp / Cắm">${qtyHtml}</td>
-                  <td class="py-2.5 px-2 text-center align-top" data-label="Tình trạng">${statusBadge}</td>
-                  <td class="py-2.5 px-3 text-right align-top" data-label="Thao tác">
-                    <div class="inline-flex items-center gap-1 flex-wrap justify-end">
-                      ${b.icId ? `
-                        <button type="button" onclick="phJumpToIc('${b.icId}')" class="px-2 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 border border-violet-500/30 text-[11px] font-medium flex items-center gap-1" title="Xem sơ đồ chân SVG & dây nối">
-                          <i data-lucide="cpu" class="w-3 h-3"></i> Chân IC
-                        </button>
-                      ` : ''}
-                      ${p ? `
-                        <button type="button" onclick="openPinoutModal('${phEsc(p.id)}')" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300" title="Pinout & Datasheet trong kho">
-                          <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
-                        </button>
-                        <button type="button" onclick="openBuyModal('${phEsc(p.id)}')" class="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30" title="So sánh giá & Mua 4 Shop">
-                          <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i>
-                        </button>
-                      ` : `
-                        <button type="button" onclick="phAddBomItemToWarehouse('${b.id}')" class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium" title="Thêm vào Kho IC (tab Cần mua)">
-                          + Kho
-                        </button>
-                        <button type="button" onclick="openBuyModalForExternal('${phEsc(b.name.split('(')[0].trim()).replace(/'/g, "\\'")}')" class="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30" title="Tìm mua 4 Shop">
-                          <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i>
-                        </button>
-                      `}
-                    </div>
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
+      <div id="phBomTableMount" class="ph-table-wrap bg-slate-900 border border-slate-800 rounded-2xl" tabindex="0" role="region" aria-label="Bảng kê vật tư BOM dự án ${phEsc(bp.shortName)}">
+        ${phRenderBomTableInner(bp, st)}
       </div>
     </div>
   `;
@@ -1046,12 +1166,27 @@ function phToggleBomBought(bomId, checked) {
   renderProjectsWorkspace();
 }
 
-function phAdjustBomPartBoard(partId, direction) {
-  const p = parts.find(x => x.id === partId);
+function phAdjustBomPartBoard(partId, direction, bomId) {
   const st = phGetProjectState(phActiveProjectId);
+  const bp = phGetBlueprint(phActiveProjectId);
+  let p = parts.find(x => x.id === partId);
+  if (bomId && bp) {
+    const bomItem = (bp.bomItems || []).find(b => b.id === bomId);
+    if (bomItem) {
+      const inv = phMatchBomToInventory(bomItem, st.linkedWarehouseProject);
+      if (direction === 'to_board' && (!p || Number(p.qty || 0) <= 0)) {
+        p = inv.matchedParts.find(x => Number(x.qty || 0) > 0) || p;
+      } else if (direction !== 'to_board' && (!p || Number(p.inUse || 0) <= 0)) {
+        p = inv.matchedParts.find(x => Number(x.inUse || 0) > 0) || p;
+      }
+    }
+  }
   if (!p) return;
   if (direction === 'to_board') {
-    if (Number(p.qty || 0) <= 0) return alert('Trong hộp đã hết linh kiện này để cắm thêm lên mạch!');
+    if (Number(p.qty || 0) <= 0) {
+      phShowToast('Trong hộp đã hết linh kiện này để cắm thêm lên mạch!');
+      return;
+    }
     p.qty = Number(p.qty) - 1;
     p.inUse = Number(p.inUse || 0) + 1;
     if (!p.project && st.linkedWarehouseProject) p.project = st.linkedWarehouseProject;
@@ -1141,30 +1276,31 @@ function phPushMissingBomToWarehouse() {
     }
   });
   if (added === 0 && updated === 0) {
-    return alert('Tất cả mục thiếu đều đã có sẵn hoặc đã được đánh dấu có!');
+    phShowToast('Tất cả mục thiếu đều đã có sẵn hoặc đã được đánh dấu có!');
+    return;
   }
   if (typeof saveData === 'function') saveData();
   if (typeof renderParts === 'function') renderParts();
   renderProjectsWorkspace();
-  alert(`Đã thêm ${added} linh kiện mới vào tab "Cần mua" của Kho IC và cập nhật ${updated} định mức thiếu!`);
+  phShowToast(`Đã thêm ${added} linh kiện mới vào tab "Cần mua" Kho IC & cập nhật ${updated} định mức!`);
 }
 
 function phCopyMissingBomList() {
   const bp = phGetBlueprint(phActiveProjectId);
   if (!bp) return;
   const st = phGetProjectState(bp.id);
-  const missing = (bp.bomItems || []).filter(b => {
-    const inv = phMatchBomToInventory(b, st.linkedWarehouseProject);
-    return (!inv.found && !st.bomBought[b.id]) || inv.deficit > 0;
-  });
-  if (missing.length === 0) return alert('Không còn mục nào cần mua thêm!');
+  const missing = (bp.bomItems || []).filter(b => phEvalBomRow(b, st).isMissing);
+  if (missing.length === 0) {
+    phShowToast('Không còn mục nào cần mua thêm!');
+    return;
+  }
   const text = `DANH SÁCH CẦN MUA - ${bp.title}\n` +
     missing.map((b, i) => {
       const inv = phMatchBomToInventory(b, st.linkedWarehouseProject);
       const needTxt = inv.found ? `Thiếu ${inv.deficit} (Đang có ${inv.totalAvailable}/${b.qtyNeeded})` : `Cần ${b.qtyLabel}`;
       return `${i + 1}. ${b.name} [${b.pkg}] — ${needTxt} (${b.note})`;
     }).join('\n');
-  navigator.clipboard?.writeText(text).then(() => alert('Đã sao chép danh sách cần mua vào Clipboard!')).catch(() => prompt('Copy danh sách:', text));
+  navigator.clipboard?.writeText(text).then(() => phShowToast('Đã sao chép danh sách cần mua vào Clipboard!')).catch(() => { if (typeof prompt === 'function') prompt('Copy danh sách:', text); });
 }
 
 // ================= TAB 4: CHECKLIST LÀM VIỆC =================
@@ -1273,13 +1409,13 @@ function phRenderChecklistTab(bp, st) {
                         : 'bg-slate-800 text-slate-300 border-slate-700';
 
                   return `
-                    <div class="bg-slate-950/75 border ${status === 'Hoàn thành' ? 'border-emerald-500/30' : status === 'Đang làm' ? 'border-sky-500/35' : 'border-slate-800'} rounded-xl p-3 flex flex-col gap-2.5">
+                    <div id="phTaskCard_${phEsc(t.id)}" class="bg-slate-950/75 border ${status === 'Hoàn thành' ? 'border-emerald-500/30' : status === 'Đang làm' ? 'border-sky-500/35' : 'border-slate-800'} rounded-xl p-3 flex flex-col gap-2.5">
                       <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                         <div class="min-w-0 flex-1">
                           <div class="flex items-center gap-1.5 flex-wrap">
                             <span class="text-[10px] px-1.5 py-0.5 rounded font-semibold ${t.priority.startsWith('P0') ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' : t.priority.startsWith('P1') ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'bg-slate-800 text-slate-300'}">${phEsc(t.priority)}</span>
                             ${(t.modules || []).map(m => `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">${phEsc(m)}</span>`).join('')}
-                            ${t.notionUrl ? `<a href="${phEsc(t.notionUrl)}" target="_blank" rel="noopener noreferrer" class="text-[10px] text-amber-300 hover:underline inline-flex items-center gap-0.5"><i data-lucide="external-link" class="w-2.5 h-2.5"></i> Notion</a>` : ''}
+                            ${t.notionUrl && phSafeUrl(t.notionUrl) ? `<a href="${phEsc(phSafeUrl(t.notionUrl))}" target="_blank" rel="noopener noreferrer" class="text-[10px] text-amber-300 hover:underline inline-flex items-center gap-0.5"><i data-lucide="external-link" class="w-2.5 h-2.5"></i> Notion</a>` : ''}
                           </div>
                           <div class="font-bold text-sm text-white mt-1">${phEsc(t.title)}</div>
                           <div class="text-[11px] text-slate-400 mt-0.5"><b class="text-slate-300">DoD:</b> ${phEsc(t.dod || 'Hoàn thành kiểm thử')}</div>
@@ -1458,6 +1594,10 @@ function phAddCustomTask(e) {
 function phDeleteCustomTask(taskId) {
   if (!confirm('Xóa công việc tùy chỉnh này?')) return;
   const st = phGetProjectState(phActiveProjectId);
+  const victim = (st.customTasks || []).find(t => t.id === taskId);
+  if (victim && Array.isArray(victim.steps)) {
+    victim.steps.forEach(sp => { if (sp && sp.id) delete st.stepChecks[sp.id]; });
+  }
   st.customTasks = (st.customTasks || []).filter(t => t.id !== taskId);
   delete st.taskStatus[taskId];
   delete st.taskNotes[taskId];
@@ -1566,7 +1706,7 @@ function phRenderIcSvg(icProfile, selectedPinNum) {
   `;
 }
 
-function phRenderIcControlsTab(bp, st) {
+function phRenderIcBrowserInner(bp, st) {
   const q = phIcSearch.trim().toLowerCase();
   const ics = (bp.icProfiles || []).filter(ic => {
     if (!q) return true;
@@ -1579,25 +1719,8 @@ function phRenderIcControlsTab(bp, st) {
     phSelectedIcByProj[bp.id] = ics[0]?.id || bp.icProfiles[0]?.id || '';
   }
   const activeIc = (bp.icProfiles || []).find(x => x.id === phSelectedIcByProj[bp.id]) || bp.icProfiles[0];
-  const selPinNum = phSelectedPinByProj[bp.id]?.[activeIc?.id] || null;
-  const selPinObj = activeIc?.pins?.find(p => Number(p.num) === Number(selPinNum)) || null;
-  const activeInv = activeIc ? phMatchIcToInventory(activeIc, bp) : null;
 
   return `
-    <div class="flex flex-col gap-4">
-      <!-- Unified Search Bar -->
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
-        <div class="relative flex-1">
-          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
-          <input id="phIcSearchInput" type="text" value="${phEsc(phIcSearch)}" oninput="phIcSearch=this.value; renderProjectsWorkspace();"
-            placeholder="Tìm mã IC, tên chân, hoặc nút/tín hiệu (VD: 74LS195, ~WE, Pin 4, TL074, AD633, ~K, PROG)..."
-            class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-violet-500">
-        </div>
-        <button type="button" onclick="document.getElementById('phControlsSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' })" class="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-xs font-semibold whitespace-nowrap text-center">
-          ↓ Xuống mục Nút bấm & Công tắc
-        </button>
-      </div>
-
       <!-- IC Selector Strip -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
         <div class="text-xs font-semibold text-slate-300 mb-2 flex items-center justify-between">
@@ -1605,7 +1728,7 @@ function phRenderIcControlsTab(bp, st) {
           <span class="text-[10px] text-slate-400">Chấm xanh = Có trong Kho IC • Chấm đỏ = Chưa có</span>
         </div>
         <div id="phIcSelectorMount" class="flex flex-wrap gap-1.5">
-          ${ics.map(ic => {
+          ${ics.length === 0 ? `<span class="text-xs text-slate-500">Không có IC nào khớp "${phEsc(phIcSearch)}".</span>` : ics.map(ic => {
             const inv = phMatchIcToInventory(ic, bp);
             const isSel = activeIc && activeIc.id === ic.id;
             const dotCls = inv.found && inv.totalAvailable > 0 ? 'bg-emerald-400' : inv.found ? 'bg-amber-400' : 'bg-rose-400';
@@ -1632,6 +1755,38 @@ function phRenderIcControlsTab(bp, st) {
           ${bp.controls?.kind === 'sap1' ? phRenderSap1Controls(bp.controls, q) : phRenderAnalogControls(bp.controls, q)}
         </div>
       </div>
+  `;
+}
+
+function phRefreshIcBrowserOnly() {
+  const bp = phGetBlueprint(phActiveProjectId);
+  const mount = document.getElementById('phIcBrowserMount');
+  const clearBtn = document.getElementById('phIcClearBtn');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !phIcSearch);
+  if (!mount || !bp) { renderProjectsWorkspace(); return; }
+  mount.innerHTML = phRenderIcBrowserInner(bp, phGetProjectState(bp.id));
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+function phRenderIcControlsTab(bp, st) {
+  return `
+    <div class="flex flex-col gap-4">
+      <!-- Unified Search Bar (stable DOM for Vietnamese IME) -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
+        <div class="relative flex-1">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
+          <input id="phIcSearchInput" type="text" value="${phEsc(phIcSearch)}" oninput="phIcSearch=this.value; phRefreshIcBrowserOnly();"
+            placeholder="Tìm mã IC, tên chân, hoặc nút/tín hiệu (VD: 74LS195, ~WE, Pin 4, TL074, AD633, ~K, PROG)..."
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-8 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-violet-500">
+          <button id="phIcClearBtn" type="button" onclick="phIcSearch=''; const inp=document.getElementById('phIcSearchInput'); if(inp){inp.value='';inp.focus();} phRefreshIcBrowserOnly();"
+            class="${phIcSearch ? '' : 'hidden'} absolute right-2 top-1.5 w-5 h-5 rounded text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-bold" title="Xóa tìm kiếm">×</button>
+        </div>
+        <button type="button" onclick="document.getElementById('phControlsSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' })" class="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-xs font-semibold whitespace-nowrap text-center">
+          ↓ Xuống mục Nút bấm & Công tắc
+        </button>
+      </div>
+
+      <div id="phIcBrowserMount" class="flex flex-col gap-4">${phRenderIcBrowserInner(bp, st)}</div>
     </div>
   `;
 }

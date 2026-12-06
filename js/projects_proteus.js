@@ -118,6 +118,45 @@ const PH_PROTEUS_MODELS = {
       return { outputs: {}, note: `${st.v >= 0 ? '+' : ''}${st.v.toFixed(2)}V` };
     }
   },
+  WAVE_GEN: {
+    code: 'WAVE_GEN', label: 'Nguồn Sóng Sin/Tam giác ±10V', kind: 'source', domain: 'analog', w: 126, h: 64,
+    pins: [{ id: 'VOUT', label: 'Vout', side: 'R', dir: 'out' }],
+    initState: () => ({ wave: 'sine', amp: 8.0, phase: 0, stepDeg: 30 }),
+    eval(_in, st, clkPulse) {
+      const step = Number(st.stepDeg) || 30;
+      if (clkPulse) st.phase = ((Number(st.phase) || 0) + step) % 360;
+      const amp = phPrClamp(Number(st.amp ?? 8.0), 0.5, 10.0);
+      const p = ((Number(st.phase) || 0) % 360 + 360) % 360;
+      let v = 0;
+      if (st.wave === 'sq') v = p < 180 ? amp : -amp;
+      else if (st.wave === 'tri') {
+        const t = p / 360;
+        v = amp * (t < 0.25 ? 4 * t : t < 0.75 ? 2 - 4 * t : 4 * t - 4);
+      } else {
+        v = amp * Math.sin((p * Math.PI) / 180);
+      }
+      v = phPrClamp(v, -12, 12);
+      st.last = v;
+      const wLbl = st.wave === 'sq' ? 'Vuông' : st.wave === 'tri' ? 'Tam giác' : 'Sin';
+      return { outputs: { VOUT: v }, note: `${wLbl} ${v >= 0 ? '+' : ''}${v.toFixed(2)}V (${Math.round(p)}°)` };
+    }
+  },
+  SCOPE_MINI: {
+    code: 'SCOPE_M', label: 'Mini-Scope (40 mẫu)', kind: 'probe', domain: 'analog', w: 168, h: 98,
+    pins: [{ id: 'VIN', label: 'Vin', side: 'L', dir: 'in' }],
+    initState: () => ({ samples: [], last: 0, hiZ: true }),
+    eval(inp, st) {
+      if (!Array.isArray(st.samples)) st.samples = [];
+      if (inp.VIN === undefined || inp.VIN === 'Z') {
+        st.hiZ = true;
+        return { outputs: {}, note: `Hi-Z (${st.samples.length} mẫu)` };
+      }
+      st.hiZ = false;
+      st.last = phPrVolt(inp.VIN, 0);
+      if (st.samples.length === 0) st.samples.push(st.last);
+      return { outputs: {}, note: `${st.last >= 0 ? '+' : ''}${st.last.toFixed(2)}V (${st.samples.length}/40)` };
+    }
+  },
 
   // ---------- 16 DIGITAL TTL ICs (SAP-1) ----------
   '74LS00': {
@@ -191,20 +230,21 @@ const PH_PROTEUS_MODELS = {
     }
   },
   '74LS138': {
-    code: '74LS138', label: '3-to-8 Decoder (~Y)', kind: 'digital', domain: 'sap1', w: 144, h: 158,
+    code: '74LS138', label: '3-to-8 Decoder (~Y)', kind: 'digital', domain: 'sap1', w: 148, h: 196,
     pins: [
       { id: 'A', label: 'A(1)', side: 'L', dir: 'in' }, { id: 'B', label: 'B(2)', side: 'L', dir: 'in' }, { id: 'C', label: 'C(3)', side: 'L', dir: 'in' },
       { id: 'G1', label: 'G1(6)', side: 'L', dir: 'in' }, { id: 'G2', label: '~G2(4,5)', side: 'L', dir: 'in' },
       { id: 'Y0', label: '~Y0(15)', side: 'R', dir: 'out' }, { id: 'Y1', label: '~Y1(14)', side: 'R', dir: 'out' },
       { id: 'Y2', label: '~Y2(13)', side: 'R', dir: 'out' }, { id: 'Y3', label: '~Y3(12)', side: 'R', dir: 'out' },
-      { id: 'Y4', label: '~Y4(11)', side: 'R', dir: 'out' }
+      { id: 'Y4', label: '~Y4(11)', side: 'R', dir: 'out' }, { id: 'Y5', label: '~Y5(10)', side: 'R', dir: 'out' },
+      { id: 'Y6', label: '~Y6(9)', side: 'R', dir: 'out' }, { id: 'Y7', label: '~Y7(7)', side: 'R', dir: 'out' }
     ],
     initState: () => ({}),
     eval(i) {
       const en = phPrBit(i.G1, 1) === 1 && phPrBit(i.G2, 0) === 0;
       const idx = phPrBit(i.A) | (phPrBit(i.B) << 1) | (phPrBit(i.C) << 2);
-      const out = { Y0: 1, Y1: 1, Y2: 1, Y3: 1, Y4: 1 };
-      if (en && idx <= 4) out[`Y${idx}`] = 0;
+      const out = { Y0: 1, Y1: 1, Y2: 1, Y3: 1, Y4: 1, Y5: 1, Y6: 1, Y7: 1 };
+      if (en && idx <= 7) out[`Y${idx}`] = 0;
       return { outputs: out, note: en ? `Active ~Y${idx}=0` : 'Disabled (G1=1,~G2=0)' };
     }
   },
@@ -282,11 +322,12 @@ const PH_PROTEUS_MODELS = {
     }
   },
   '74LS161': {
-    code: '74LS161', label: '4-Bit Sync Counter', kind: 'digital', domain: 'sap1', w: 148, h: 162,
+    code: '74LS161', label: '4-Bit Sync Counter', kind: 'digital', domain: 'sap1', w: 150, h: 192,
     pins: [
       { id: 'CLK', label: 'CLK(2)', side: 'L', dir: 'in' }, { id: 'CLR', label: '~CLR(1)', side: 'L', dir: 'in' },
       { id: 'LOAD', label: '~LD(9)', side: 'L', dir: 'in' }, { id: 'EN', label: 'EN(7,10)', side: 'L', dir: 'in' },
       { id: 'P0', label: 'P0(3)', side: 'L', dir: 'in' }, { id: 'P1', label: 'P1(4)', side: 'L', dir: 'in' },
+      { id: 'P2', label: 'P2(5)', side: 'L', dir: 'in' }, { id: 'P3', label: 'P3(6)', side: 'L', dir: 'in' },
       { id: 'Q0', label: 'Q0(14)', side: 'R', dir: 'out' }, { id: 'Q1', label: 'Q1(13)', side: 'R', dir: 'out' },
       { id: 'Q2', label: 'Q2(12)', side: 'R', dir: 'out' }, { id: 'Q3', label: 'Q3(11)', side: 'R', dir: 'out' },
       { id: 'RCO', label: 'RCO(15)', side: 'R', dir: 'out' }
@@ -299,7 +340,7 @@ const PH_PROTEUS_MODELS = {
       st.prevClk = clkPulse ? 0 : clk;
       if (clr === 0) st.q = 0;
       else if (rising) {
-        if (ld === 0) st.q = (phPrBit(i.P0) | (phPrBit(i.P1) << 1)) & 0x0F;
+        if (ld === 0) st.q = (phPrBit(i.P0) | (phPrBit(i.P1) << 1) | (phPrBit(i.P2) << 2) | (phPrBit(i.P3) << 3)) & 0x0F;
         else if (en === 1) st.q = (st.q + 1) & 0x0F;
       }
       const q = st.q;
@@ -337,12 +378,13 @@ const PH_PROTEUS_MODELS = {
     }
   },
   '74LS195': {
-    code: '74LS195', label: '4-Bit Shift Reg (J,~K)', kind: 'digital', domain: 'sap1', w: 152, h: 176,
+    code: '74LS195', label: '4-Bit Shift Reg (J,~K)', kind: 'digital', domain: 'sap1', w: 152, h: 204,
     pins: [
       { id: 'CLK', label: 'CLK(10)', side: 'L', dir: 'in' }, { id: 'CLR', label: '~CLR(1)', side: 'L', dir: 'in' },
       { id: 'SHLD', label: '~SH/LD(9)', side: 'L', dir: 'in' }, { id: 'J', label: 'J(2)', side: 'L', dir: 'in' },
       { id: 'K', label: '~K(3)', side: 'L', dir: 'in' }, { id: 'A', label: 'A(4)', side: 'L', dir: 'in' },
-      { id: 'B', label: 'B(5)', side: 'L', dir: 'in' },
+      { id: 'B', label: 'B(5)', side: 'L', dir: 'in' }, { id: 'C', label: 'C(6)', side: 'L', dir: 'in' },
+      { id: 'D', label: 'D(7)', side: 'L', dir: 'in' },
       { id: 'QA', label: 'QA(15)', side: 'R', dir: 'out' }, { id: 'QB', label: 'QB(14)', side: 'R', dir: 'out' },
       { id: 'QC', label: 'QC(13)', side: 'R', dir: 'out' }, { id: 'QD', label: 'QD(12)', side: 'R', dir: 'out' },
       { id: 'NQD', label: '~QD(11)', side: 'R', dir: 'out' }
@@ -356,7 +398,7 @@ const PH_PROTEUS_MODELS = {
       if (clr === 0) st.q = 0;
       else if (rising) {
         if (shld === 0) {
-          st.q = phPrBit(i.A) | (phPrBit(i.B) << 1) | (phPrBit(i.C, 0) << 2) | (phPrBit(i.D, 1) << 3);
+          st.q = phPrBit(i.A, 0) | (phPrBit(i.B, 0) << 1) | (phPrBit(i.C, 0) << 2) | (phPrBit(i.D, 0) << 3);
         } else {
           let qaNew = st.q & 1;
           if (j === 1 && k === 1) qaNew = 1;
@@ -386,31 +428,38 @@ const PH_PROTEUS_MODELS = {
     eval(i) {
       const oe = phPrBit(i.OE, 0), dir = phPrBit(i.DIR, 1);
       if (oe === 1) return { outputs: { B0: 'Z', B1: 'Z', B2: 'Z', B3: 'Z' }, note: '~OE=1 → Hi-Z cô lập Bus' };
+      if (dir === 0) return { outputs: { B0: 'Z', B1: 'Z', B2: 'Z', B3: 'Z' }, note: 'DIR=0 (B→A: B đang ở ngõ vào)' };
       return {
         outputs: { B0: phPrBit(i.A0), B1: phPrBit(i.A1), B2: phPrBit(i.A2), B3: phPrBit(i.A3) },
-        note: dir ? 'A → B (Mở van)' : 'DIR=0 (B → A)'
+        note: 'A → B (Mở van)'
       };
     }
   },
   '6264': {
-    code: '6264', label: 'SRAM 8K×8 (16-Byte)', kind: 'digital', domain: 'sap1', w: 156, h: 192,
+    code: '6264', label: 'SRAM 8K×8 (16-Byte)', kind: 'digital', domain: 'sap1', w: 160, h: 248,
     pins: [
       { id: 'A0', label: 'A0(10)', side: 'L', dir: 'in' }, { id: 'A1', label: 'A1(9)', side: 'L', dir: 'in' },
       { id: 'A2', label: 'A2(8)', side: 'L', dir: 'in' }, { id: 'A3', label: 'A3(7)', side: 'L', dir: 'in' },
       { id: 'CE1', label: '~CE1(20)', side: 'L', dir: 'in' }, { id: 'CE2', label: 'CE2(26)', side: 'L', dir: 'in' },
       { id: 'OE', label: '~OE(22)', side: 'L', dir: 'in' }, { id: 'WE', label: '~WE(27)', side: 'L', dir: 'in' },
+      { id: 'DIN0', label: 'DI0', side: 'L', dir: 'in' }, { id: 'DIN1', label: 'DI1', side: 'L', dir: 'in' },
+      { id: 'DIN2', label: 'DI2', side: 'L', dir: 'in' }, { id: 'DIN3', label: 'DI3', side: 'L', dir: 'in' },
       { id: 'D0', label: 'IO0(11)', side: 'R', dir: 'out' }, { id: 'D1', label: 'IO1(12)', side: 'R', dir: 'out' },
       { id: 'D2', label: 'IO2(13)', side: 'R', dir: 'out' }, { id: 'D3', label: 'IO3(15)', side: 'R', dir: 'out' }
     ],
-    initState: () => ({ mem: [0xE, 0xF, 0x0, 0x5, 0x9, 0xA, 0x3, 0xC, 0, 0, 0, 0, 0, 0, 0xE, 0xC] }),
+    initState: () => ({ mem: [0xE, 0xF, 0x0, 0x5, 0x9, 0xA, 0x3, 0xC, 0, 0, 0, 0, 0, 0, 0xE, 0xC], writeVal: 0xA }),
     eval(i, st) {
+      if (!Array.isArray(st.mem)) st.mem = [0xE, 0xF, 0x0, 0x5, 0x9, 0xA, 0x3, 0xC, 0, 0, 0, 0, 0, 0, 0xE, 0xC];
       const addr = (phPrBit(i.A0) | (phPrBit(i.A1) << 1) | (phPrBit(i.A2) << 2) | (phPrBit(i.A3) << 3)) & 0x0F;
       const ce1 = phPrBit(i.CE1, 0), ce2 = phPrBit(i.CE2, 1), oe = phPrBit(i.OE, 0), we = phPrBit(i.WE, 1);
       if (ce1 === 1 || ce2 === 0) {
         return { outputs: { D0: 'Z', D1: 'Z', D2: 'Z', D3: 'Z' }, note: 'Chip Disable (Hi-Z)', warn: ce2 === 0 ? 'CẠM BẪY: Pin 26 (CE2) đang = 0! Phải nối +5V.' : '' };
       }
       if (we === 0) {
-        const val = (phPrBit(i.DIN0, st.mem[addr] & 1) | (phPrBit(i.DIN1, (st.mem[addr] >> 1) & 1) << 1) | (phPrBit(i.DIN2, (st.mem[addr] >> 2) & 1) << 2) | (phPrBit(i.DIN3, (st.mem[addr] >> 3) & 1) << 3)) & 0x0F;
+        const hasDin = [i.DIN0, i.DIN1, i.DIN2, i.DIN3].some(v => v !== undefined && v !== 'Z');
+        const val = hasDin
+          ? ((phPrBit(i.DIN0, 0) | (phPrBit(i.DIN1, 0) << 1) | (phPrBit(i.DIN2, 0) << 2) | (phPrBit(i.DIN3, 0) << 3)) & 0x0F)
+          : ((st.writeVal !== undefined ? st.writeVal : st.mem[addr]) & 0x0F);
         st.mem[addr] = val;
         return { outputs: { D0: 'Z', D1: 'Z', D2: 'Z', D3: 'Z' }, note: `GHI M[${addr}]=0x${val.toString(16).toUpperCase()}` };
       }
@@ -429,10 +478,12 @@ const PH_PROTEUS_MODELS = {
     initState: () => ({ out: 0 }),
     eval(i, st, clkPulse) {
       const rst = phPrBit(i.RST, 1);
+      const hasTrig = i.TRIG !== undefined && i.TRIG !== 'Z';
+      const hasThres = i.THRES !== undefined && i.THRES !== 'Z';
       const trigV = phPrVolt(i.TRIG, 3.0);
       const thresV = phPrVolt(i.THRES, 2.0);
       if (rst === 0) st.out = 0;
-      else if (clkPulse) st.out = st.out ^ 1;
+      else if (clkPulse && !hasTrig && !hasThres) st.out = st.out ^ 1;
       else if (trigV < 1.67) st.out = 1;
       else if (thresV > 3.33) st.out = 0;
       return { outputs: { OUT: st.out, DISCH: st.out ? 'Z' : 0 }, note: `OUT=${st.out ? '+5V (1)' : '0V (0)'}` };
@@ -450,7 +501,7 @@ const PH_PROTEUS_MODELS = {
     initState: () => ({ gain: -1, vcc: 12, vee: -12 }),
     eval(i, st) {
       const v1 = phPrVolt(i.V1, 0), v2 = phPrVolt(i.V2, 0), vp = phPrVolt(i.VP, 0);
-      const raw = vp * 2 - (v1 + v2);
+      const raw = vp * 3 - (v1 + v2);
       const out = phPrClamp(raw, -11.8, 11.8);
       const warn = Math.abs(raw) >= 11.8 ? '⚠️ Bão hòa ±11.8V (TL074 rail)!' : '';
       return { outputs: { OUT: out }, note: `ΣOut = ${out >= 0 ? '+' : ''}${out.toFixed(2)}V`, warn };
@@ -562,6 +613,22 @@ function phProteusSelectSingleIc(icId, silent) {
   if (!silent) phProteusRefreshIcBench();
 }
 
+function phPrSinglePinMeta(model, pin) {
+  if (!model || !pin) return { isAnalog: false, min: -10, max: 10, step: 0.5, unit: 'V' };
+  const code = model.code;
+  if (code === 'TL431' && pin.id === 'R1') return { isAnalog: true, min: 0, max: 40, step: 0.5, unit: 'kΩ' };
+  if (code === 'TL431' && pin.id === 'VK') return { isAnalog: true, min: 0, max: 12, step: 0.1, unit: 'V' };
+  if (code === 'NE555' && (pin.id === 'TRIG' || pin.id === 'THRES')) return { isAnalog: true, min: 0, max: 5, step: 0.1, unit: 'V' };
+  if ((code === 'MCP602' && (pin.id === 'VIN' || pin.id === 'OUT')) || (code === 'CD4066' && (pin.id === 'IN' || pin.id === 'OUT'))) {
+    return { isAnalog: true, min: -1, max: 12, step: 0.5, unit: 'V' };
+  }
+  if (model.kind === 'analog') return { isAnalog: true, min: -10, max: 10, step: 0.5, unit: 'V' };
+  if (model.domain === 'analog' && ['VP', 'VN', 'S1', 'S2', 'D1', 'D2', 'VIN', 'IN', 'OUT', 'W', 'VK'].includes(pin.id)) {
+    return { isAnalog: true, min: -10, max: 10, step: 0.5, unit: 'V' };
+  }
+  return { isAnalog: false, min: 0, max: 1, step: 1, unit: '' };
+}
+
 function phProteusGetSingleBench(projId) {
   const bp = typeof phGetBlueprint === 'function' ? phGetBlueprint(projId) : null;
   if (!phIcBenchState[projId]) {
@@ -571,10 +638,24 @@ function phProteusGetSingleBench(projId) {
   if (!PH_PROTEUS_MODELS[st.icId]) st.icId = bp?.icProfiles?.[0]?.id || '74LS283';
   const model = PH_PROTEUS_MODELS[st.icId];
   if (!st.inputs[st.icId]) {
+    const icOverrides = {
+      '74LS161': { CLK: 0, CLR: 1, LOAD: 1, EN: 1, P0: 1, P1: 0, P2: 1, P3: 0 },
+      '74LS173': { CLK: 0, CLR: 0, EN: 0, OE: 0, D0: 1, D1: 0, D2: 1, D3: 0 },
+      '74LS195': { CLK: 0, CLR: 1, SHLD: 1, J: 1, K: 1, A: 1, B: 0, C: 1, D: 0 },
+      '6264': { A0: 0, A1: 0, A2: 0, A3: 0, CE1: 0, CE2: 1, OE: 0, WE: 1, DIN0: 1, DIN1: 0, DIN2: 1, DIN3: 0 },
+      TL431: { R1: 30.06 },
+      NE555: { TRIG: 3.0, THRES: 2.0, RST: 1 },
+      MCP602: { VIN: 2.5 },
+      CD4066: { CTRL: 1, IN: 3.3 },
+      DG412DJ: { IN1: 1, S1: 4.0, IN2: 0, S2: -2.0 },
+      LM311: { VP: 2.0, VN: 0.0, PU: 1 }
+    };
     const defIn = {};
+    const ov = icOverrides[st.icId] || {};
     model.pins.filter(p => p.dir === 'in').forEach(p => {
-      if (['CLR', 'G1', 'CE2', 'RST', 'DIR', 'EN', 'SHLD', 'J', 'K', 'PU', 'WE'].includes(p.id)) defIn[p.id] = 1;
-      else if (model.kind === 'analog' || ['VP', 'VN', 'S1', 'S2', 'VIN', 'IN', 'X1', 'Y1', 'Z'].includes(p.id)) defIn[p.id] = p.id === 'X1' ? 6.0 : p.id === 'Y1' ? 5.0 : p.id === 'Z' ? 1.0 : p.id === 'S1' ? 4.0 : p.id === 'VP' ? 2.0 : p.id === 'VIN' ? 2.5 : 0.0;
+      if (Object.prototype.hasOwnProperty.call(ov, p.id)) defIn[p.id] = ov[p.id];
+      else if (['CLR', 'G1', 'CE2', 'RST', 'DIR', 'EN', 'SHLD', 'J', 'K', 'PU', 'WE', 'LOAD'].includes(p.id)) defIn[p.id] = 1;
+      else if (phPrSinglePinMeta(model, p).isAnalog) defIn[p.id] = p.id === 'X1' ? 6.0 : p.id === 'Y1' ? 5.0 : p.id === 'Z' ? 1.0 : p.id === 'V1' ? 4.0 : p.id === 'V2' ? 2.0 : 0.0;
       else defIn[p.id] = 0;
     });
     st.inputs[st.icId] = defIn;
@@ -591,8 +672,10 @@ function phProteusIcBenchAction(action, pinId, val) {
     phProteusRefreshIcBench();
   } else if (action === 'analog') {
     inputs[pinId] = Number(val);
+    const pinObj = model.pins.find(p => p.id === pinId);
+    const meta = phPrSinglePinMeta(model, pinObj);
     const lbl = document.getElementById(`phPrSingleVal_${pinId}`);
-    if (lbl) lbl.textContent = `${inputs[pinId].toFixed(1)}V`;
+    if (lbl) lbl.textContent = `${inputs[pinId].toFixed(1)}${meta.unit || 'V'}`;
     const svgWrap = document.getElementById('phPrSingleSvgWrap');
     if (svgWrap) {
       svgWrap.innerHTML = phRenderSingleIcSvgAndResult(st.icId, model, inputs, icState, false);
@@ -631,17 +714,18 @@ function phRenderSingleIcSvgAndResult(icId, model, inputs, icState, clkPulse) {
   const bodyH = rows * 32 + 20;
   const bodyX = 240, bodyW = 240, bodyY = 32;
 
-  const pinBadgeColor = (val, isAnalog) => {
+  const pinBadgeColor = (val, isAnalog, unit = 'V') => {
     if (val === 'ERR') return { fill: '#7f1d1d', stroke: '#ef4444', txt: '#fecaca', disp: 'ERR' };
     if (val === 'Z' || val === undefined) return { fill: '#451a03', stroke: '#f59e0b', txt: '#fde68a', disp: 'Hi-Z' };
     if (isAnalog) {
       const num = Number(val);
-      const sat = Math.abs(num) >= 11.8;
+      const isOhm = unit === 'kΩ';
+      const sat = !isOhm && Math.abs(num) >= 11.8;
       return {
         fill: sat ? '#7f1d1d' : num >= 0 ? '#0c4a6e' : '#3b0764',
         stroke: sat ? '#ef4444' : num >= 0 ? '#38bdf8' : '#a855f7',
         txt: '#f8fafc',
-        disp: `${num >= 0 ? '+' : ''}${num.toFixed(2)}V`
+        disp: isOhm ? `${num.toFixed(1)}kΩ` : `${num >= 0 ? '+' : ''}${num.toFixed(2)}V`
       };
     }
     return phPrBit(val)
@@ -649,14 +733,12 @@ function phRenderSingleIcSvgAndResult(icId, model, inputs, icState, clkPulse) {
       : { fill: '#0f172a', stroke: '#475569', txt: '#94a3b8', disp: '0' };
   };
 
-  const isAnalogPin = (p) => model.kind === 'analog' || ['VP', 'VN', 'S1', 'S2', 'D1', 'D2', 'VIN', 'IN', 'OUT', 'W', 'VK'].includes(p.id) && model.domain === 'analog';
-
   const leftSvg = leftPins.map((p, idx) => {
     const y = bodyY + 26 + idx * 32;
-    const isAna = isAnalogPin(p);
-    const c = pinBadgeColor(inputs[p.id], isAna);
+    const meta = phPrSinglePinMeta(model, p);
+    const c = pinBadgeColor(inputs[p.id], meta.isAnalog, meta.unit);
     return `
-      <g class="${isAna ? '' : 'cursor-pointer'}" ${isAna ? '' : `onclick="phProteusIcBenchAction('toggle','${p.id}')"`}>
+      <g class="${meta.isAnalog ? '' : 'cursor-pointer'}" ${meta.isAnalog ? '' : `onclick="phProteusIcBenchAction('toggle','${p.id}')"`}>
         <line x1="150" y1="${y}" x2="${bodyX}" y2="${y}" stroke="${c.stroke}" stroke-width="2.5"/>
         <rect x="64" y="${y - 12}" width="86" height="24" rx="6" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.6"/>
         <text x="107" y="${y + 4}" text-anchor="middle" fill="${c.txt}" font-size="12" font-family="monospace" font-weight="bold">${c.disp}</text>
@@ -667,9 +749,9 @@ function phRenderSingleIcSvgAndResult(icId, model, inputs, icState, clkPulse) {
 
   const rightSvg = rightPins.map((p, idx) => {
     const y = bodyY + 26 + idx * 32;
-    const isAna = isAnalogPin(p);
+    const meta = phPrSinglePinMeta(model, p);
     const val = res.outputs[p.id];
-    const c = pinBadgeColor(val, isAna);
+    const c = pinBadgeColor(val, meta.isAnalog, meta.unit);
     return `
       <g>
         <line x1="${bodyX + bodyW}" y1="${y}" x2="570" y2="${y}" stroke="${c.stroke}" stroke-width="2.6" class="${val === 1 || (typeof val === 'number' && Math.abs(val) > 0.2) ? 'ph-wire-flow' : ''}"/>
@@ -702,8 +784,9 @@ function phRenderSingleIcSvgAndResult(icId, model, inputs, icState, clkPulse) {
 function phRenderProteusIcBench(bp) {
   const { st, model, inputs, icState } = phProteusGetSingleBench(bp.id);
   const ics = bp.icProfiles || [];
+  const icProf = ics.find(x => x.id === st.icId) || null;
   const hasClock = model.pins.some(p => p.id === 'CLK') || st.icId === 'NE555';
-  const analogInPins = model.pins.filter(p => p.dir === 'in' && (model.kind === 'analog' || (['VP', 'VN', 'S1', 'S2', 'VIN', 'IN', 'TRIG', 'THRES'].includes(p.id) && model.domain !== 'sap1')));
+  const analogInPins = model.pins.filter(p => p.dir === 'in' && phPrSinglePinMeta(model, p).isAnalog);
 
   return `
     <div class="flex flex-col gap-3">
@@ -733,14 +816,15 @@ function phRenderProteusIcBench(bp) {
       <div class="bg-[#090d16] border border-slate-800 rounded-2xl overflow-hidden">
         ${analogInPins.length ? `
           <div class="px-3.5 py-2.5 bg-slate-950/90 border-b border-slate-800 flex flex-wrap gap-3 items-center text-xs">
-            <span class="text-slate-400 font-semibold">Chỉnh áp ngõ vào:</span>
+            <span class="text-slate-400 font-semibold">Chỉnh thông số vào:</span>
             ${analogInPins.map(p => {
+              const meta = phPrSinglePinMeta(model, p);
               const v = Number(inputs[p.id] ?? 0);
               return `
                 <label class="flex items-center gap-1.5 text-slate-300">
                   <span>${phPrEsc(p.label)}:</span>
-                  <input type="range" min="-10" max="10" step="0.5" value="${v}" oninput="phProteusIcBenchAction('analog','${p.id}',this.value)" class="w-24 accent-sky-500">
-                  <span id="phPrSingleVal_${p.id}" class="font-mono text-sky-300 w-12">${v.toFixed(1)}V</span>
+                  <input type="range" min="${meta.min}" max="${meta.max}" step="${meta.step}" value="${v}" oninput="phProteusIcBenchAction('analog','${p.id}',this.value)" class="w-24 accent-sky-500">
+                  <span id="phPrSingleVal_${p.id}" class="font-mono text-sky-300 w-14">${v.toFixed(1)}${meta.unit || 'V'}</span>
                 </label>
               `;
             }).join('')}
@@ -750,6 +834,21 @@ function phRenderProteusIcBench(bp) {
           ${phRenderSingleIcSvgAndResult(st.icId, model, inputs, icState, false)}
         </div>
       </div>
+
+      ${icProf ? `
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 text-xs flex flex-col gap-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-amber-300 font-mono">📌 Nguồn & Vai trò: ${phPrEsc(icProf.powerPins)}</span>
+            <span class="text-[11px] text-slate-400">${phPrEsc(icProf.pkg)} • ${phPrEsc(icProf.module)}</span>
+          </div>
+          <p class="text-slate-300">${phPrEsc(icProf.role)}</p>
+          ${(icProf.traps || []).length ? `
+            <div class="pt-1.5 border-t border-slate-800 text-rose-200/90 space-y-0.5">
+              ${icProf.traps.map(tr => `<div>⚠️ ${phPrEsc(tr)}</div>`).join('')}
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -1082,16 +1181,32 @@ const PH_PROTEUS_PRESETS = {
   ana_mixed_555: {
     proj: 'analog_comp', cat: 'analog', name: '8. Mixed-Signal: NE555 Kích Cổng DG412DJ (Chopper)',
     nodes: [
-      { id: 'clk', type: 'CLOCK_GEN', x: 30, y: 50, state: { val: 0, pulses: 0 } },
+      { id: 'swRst', type: 'INPUT_BIT', x: 30, y: 80, state: { val: 1 } },
       { id: 'u555', type: 'NE555', x: 200, y: 45, state: { out: 1 } },
       { id: 'vsig', type: 'DC_SOURCE', x: 200, y: 215, state: { v: 7.5 } },
       { id: 'uSw', type: 'DG412DJ', x: 450, y: 105, state: {} },
       { id: 'dmm', type: 'VOLTMETER', x: 700, y: 120, state: {} }
     ],
     wires: [
+      { id: 'w0', from: { nodeId: 'swRst', pinId: 'OUT' }, to: { nodeId: 'u555', pinId: 'RST' } },
       { id: 'w1', from: { nodeId: 'u555', pinId: 'OUT' }, to: { nodeId: 'uSw', pinId: 'IN1' } },
       { id: 'w2', from: { nodeId: 'vsig', pinId: 'VOUT' }, to: { nodeId: 'uSw', pinId: 'S1' } },
       { id: 'w3', from: { nodeId: 'uSw', pinId: 'D1' }, to: { nodeId: 'dmm', pinId: 'VIN' } }
+    ]
+  },
+  ana_wave_sq: {
+    proj: 'analog_comp', cat: 'analog', name: '9. Sóng Sin → Bình phương AD633JN → Mini-Scope',
+    nodes: [
+      { id: 'wg', type: 'WAVE_GEN', x: 35, y: 115, state: { wave: 'sine', amp: 8.0, phase: 0, stepDeg: 30 } },
+      { id: 'uSq', type: 'AD633JN', x: 270, y: 85, state: {} },
+      { id: 'sc', type: 'SCOPE_MINI', x: 525, y: 55, state: { samples: [], last: 0, hiZ: false } },
+      { id: 'dmm', type: 'VOLTMETER', x: 540, y: 195, state: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { nodeId: 'wg', pinId: 'VOUT' }, to: { nodeId: 'uSq', pinId: 'X1' } },
+      { id: 'w2', from: { nodeId: 'wg', pinId: 'VOUT' }, to: { nodeId: 'uSq', pinId: 'Y1' } },
+      { id: 'w3', from: { nodeId: 'uSq', pinId: 'W' }, to: { nodeId: 'sc', pinId: 'VIN' } },
+      { id: 'w4', from: { nodeId: 'uSq', pinId: 'W' }, to: { nodeId: 'dmm', pinId: 'VIN' } }
     ]
   }
 };
@@ -1133,6 +1248,13 @@ let _phProteusMarquee = null;
 let _phProteusSpaceDown = false;
 let _phProteusClipboard = null;
 let _phProteusKeyBound = false;
+let _phPrPinch = null;
+const _phPrPointers = new Map();
+
+function phProteusNotify(msg) {
+  if (typeof phShowToast === 'function') phShowToast(msg);
+  else if (typeof showKdbToast === 'function') showKdbToast(msg);
+}
 
 function phProteusEnsureView(c) {
   if (!c.view) c.view = { panX: 0, panY: 0, zoom: 1.0 };
@@ -1183,16 +1305,26 @@ function phProteusPushUndo(c) {
   c.redoStack = [];
 }
 
-function phProteusClientToWorld(svg, c, clientX, clientY) {
+function phProteusGetSvgMetrics(svg, c) {
   const rect = svg && typeof svg.getBoundingClientRect === 'function'
     ? svg.getBoundingClientRect()
     : { left: 0, top: 0, width: PH_PR_BASE_W, height: PH_PR_BASE_H };
   const v = phProteusEnsureView(c);
   const vw = PH_PR_BASE_W / v.zoom;
   const vh = PH_PR_BASE_H / v.zoom;
-  const x = v.panX + ((clientX - rect.left) / Math.max(1, rect.width)) * vw;
-  const y = v.panY + ((clientY - rect.top) / Math.max(1, rect.height)) * vh;
-  return { x, y, vw, vh, rect };
+  const rw = Math.max(1, Number(rect.width) || PH_PR_BASE_W);
+  const rh = Math.max(1, Number(rect.height) || PH_PR_BASE_H);
+  const scale = Math.min(rw / vw, rh / vh);
+  const offX = (rw - vw * scale) / 2;
+  const offY = (rh - vh * scale) / 2;
+  return { rect, v, vw, vh, scale, offX, offY };
+}
+
+function phProteusClientToWorld(svg, c, clientX, clientY) {
+  const { rect, v, vw, vh, scale, offX, offY } = phProteusGetSvgMetrics(svg, c);
+  const x = v.panX + (clientX - rect.left - offX) / Math.max(0.0001, scale);
+  const y = v.panY + (clientY - rect.top - offY) / Math.max(0.0001, scale);
+  return { x, y, vw, vh, rect, scale };
 }
 
 function phProteusApplyViewBox(c) {
@@ -1229,24 +1361,33 @@ function phProteusZoomAt(factor, clientX, clientY) {
   const newZoom = Math.max(0.35, Math.min(2.5, Math.round(oldZoom * factor * 100) / 100));
   if (Math.abs(newZoom - oldZoom) < 0.001) return;
 
-  const oldW = PH_PR_BASE_W / oldZoom;
-  const oldH = PH_PR_BASE_H / oldZoom;
-  const newW = PH_PR_BASE_W / newZoom;
-  const newH = PH_PR_BASE_H / newZoom;
-
-  let relX = 0.5, relY = 0.5;
-  if (typeof clientX === 'number' && typeof clientY === 'number' && svg && typeof svg.getBoundingClientRect === 'function') {
-    const rect = svg.getBoundingClientRect();
-    relX = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    relY = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+  const hasCursor = typeof clientX === 'number' && typeof clientY === 'number' && svg && typeof svg.getBoundingClientRect === 'function';
+  if (hasCursor) {
+    const before = phProteusClientToWorld(svg, c, clientX, clientY);
+    v.zoom = newZoom;
+    const after = phProteusClientToWorld(svg, c, clientX, clientY);
+    v.panX += (before.x - after.x);
+    v.panY += (before.y - after.y);
+  } else {
+    const oldW = PH_PR_BASE_W / oldZoom;
+    const oldH = PH_PR_BASE_H / oldZoom;
+    const newW = PH_PR_BASE_W / newZoom;
+    const newH = PH_PR_BASE_H / newZoom;
+    v.panX += (oldW - newW) / 2;
+    v.panY += (oldH - newH) / 2;
+    v.zoom = newZoom;
   }
-
-  const worldAnchorX = v.panX + relX * oldW;
-  const worldAnchorY = v.panY + relY * oldH;
-  v.zoom = newZoom;
-  v.panX = worldAnchorX - relX * newW;
-  v.panY = worldAnchorY - relY * newH;
   phProteusApplyViewBox(c);
+}
+
+function phProteusResetZoom100() {
+  const c = phProteusGetCircuit();
+  const v = phProteusEnsureView(c);
+  if (Math.abs(v.zoom - 1.0) > 0.001) {
+    phProteusZoomAt(1.0 / v.zoom);
+  } else {
+    phProteusApplyViewBox(c);
+  }
 }
 
 function phProteusFitView(circuit) {
@@ -1303,15 +1444,23 @@ function phProteusBindKeyboardOnce() {
   if (_phProteusKeyBound || typeof document === 'undefined') return;
   _phProteusKeyBound = true;
   document.addEventListener('keydown', (e) => {
+    if (typeof blCurrentApp !== 'undefined' && blCurrentApp !== 'projects') return;
     if (typeof phSubTab === 'undefined' || phSubTab !== 'sim' || typeof phSimSubMode === 'undefined' || phSimSubMode !== 'proteus') return;
-    const tag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const viewEl = document.getElementById('projectsAppView');
+    if (viewEl && viewEl.classList && viewEl.classList.contains('hidden')) return;
+    if (!document.getElementById('phProteusSvg')) return;
+    const activeTag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
+    const targetTag = (e.target && e.target.tagName || '').toUpperCase();
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(targetTag)) return;
     const c = phProteusGetCircuit();
     const sel = phProteusGetSelectedIds(c);
     const key = e.key;
     const low = key.toLowerCase();
 
     if (e.code === 'Space' || key === ' ') {
+      if (activeTag === 'BUTTON' && document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
       if (!_phProteusSpaceDown) {
         _phProteusSpaceDown = true;
         const svg = document.getElementById('phProteusSvg');
@@ -1379,6 +1528,15 @@ function phProteusBindKeyboardOnce() {
       if (svg) svg.style.cursor = phProteusToolMode === 'pan' ? 'grab' : 'crosshair';
     }
   });
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('blur', () => {
+      _phProteusSpaceDown = false;
+      _phPrPointers.clear();
+      _phPrPinch = null;
+      const svg = document.getElementById('phProteusSvg');
+      if (svg) svg.style.cursor = phProteusToolMode === 'pan' ? 'grab' : 'crosshair';
+    });
+  }
 }
 
 // ---------- Iterative Netlist Propagation Solver ----------
@@ -1436,10 +1594,13 @@ function phProteusSolveCircuit(circuit, clockPulse = false) {
             if (pinValues[r] !== undefined) inMap[p.id] = pinValues[r];
           }
         });
-        // Only pulse CLOCK_GEN on pass 0 of high half-cycle, OR sequential ICs whose CLK pin is unwired
+        // Only pulse CLOCK_GEN / WAVE_GEN on pass 0, NE555 if TRIG & THRES unwired (astable), OR sequential ICs whose CLK pin is unwired
         const hasClkPin = m.pins.some(p => p.id === 'CLK');
         const clkPinWired = hasClkPin && (nets[find(keyOf(n.id, 'CLK'))]?.length || 0) > 1;
-        const nodeDoClk = isHighPulse && pass === 0 && (n.type === 'CLOCK_GEN' || n.type === 'NE555' || (hasClkPin && !clkPinWired));
+        const ne555Astable = n.type === 'NE555'
+          && (nets[find(keyOf(n.id, 'TRIG'))]?.length || 0) <= 1
+          && (nets[find(keyOf(n.id, 'THRES'))]?.length || 0) <= 1;
+        const nodeDoClk = isHighPulse && pass === 0 && (n.type === 'CLOCK_GEN' || n.type === 'WAVE_GEN' || ne555Astable || (hasClkPin && !clkPinWired));
         const res = m.eval(inMap, n.state, nodeDoClk);
         nodeNotes[n.id] = res.note || '';
         nodeWarns[n.id] = res.warn || '';
@@ -1484,6 +1645,21 @@ function phProteusSolveCircuit(circuit, clockPulse = false) {
     // Return CLOCK_GEN back to 0 (falling edge) so prevClk resets cleanly for next rising edge
     circuit.nodes.forEach(n => { if (n.type === 'CLOCK_GEN') n.state.val = 0; });
     runPasses(4, false);
+    // Record settled Mini-Scope samples after propagation completes
+    circuit.nodes.forEach(n => {
+      if (n.type === 'SCOPE_MINI') {
+        const vinVal = pinValues[find(keyOf(n.id, 'VIN'))];
+        if (vinVal !== undefined && vinVal !== 'Z' && vinVal !== 'ERR') {
+          if (!Array.isArray(n.state.samples)) n.state.samples = [];
+          const num = phPrVolt(vinVal, 0);
+          n.state.samples.push(num);
+          if (n.state.samples.length > 40) n.state.samples.shift();
+          n.state.last = num;
+          n.state.hiZ = false;
+          nodeNotes[n.id] = `${num >= 0 ? '+' : ''}${num.toFixed(2)}V (${n.state.samples.length}/40)`;
+        }
+      }
+    });
   }
 
   const warnings = [];
@@ -1557,17 +1733,36 @@ function phProteusAppendPreset(key) {
   const c = phProteusGetCircuit();
   phProteusPushUndo(c);
   const stamp = Date.now().toString(36).slice(-4) + c.nodes.length;
-  const shiftX = c.nodes.length ? 40 : 0;
-  const shiftY = c.nodes.length ? 40 : 0;
+  let existMaxX = 0;
+  let existMinY = 40;
+  if (c.nodes.length > 0) {
+    existMaxX = -Infinity;
+    existMinY = Infinity;
+    c.nodes.forEach(n => {
+      const m = PH_PROTEUS_MODELS[n.type] || { w: 120, h: 80 };
+      if (n.x + m.w > existMaxX) existMaxX = n.x + m.w;
+      if (n.y < existMinY) existMinY = n.y;
+    });
+  }
+  let preMinX = Infinity;
+  let preMinY = Infinity;
+  pre.nodes.forEach(n => {
+    if (n.x < preMinX) preMinX = n.x;
+    if (n.y < preMinY) preMinY = n.y;
+  });
+  const baseX = c.nodes.length ? Math.round((existMaxX + 80) / 10) * 10 : preMinX;
+  const baseY = c.nodes.length ? Math.round(existMinY / 10) * 10 : preMinY;
   const idMap = {};
+  const newIds = [];
   pre.nodes.forEach((n, idx) => {
     const newId = `${n.id}_${stamp}${idx}`;
     idMap[n.id] = newId;
+    newIds.push(newId);
     c.nodes.push({
       id: newId,
       type: n.type,
-      x: Math.min(840, n.x + shiftX),
-      y: Math.min(360, n.y + shiftY),
+      x: Math.round((baseX + (n.x - preMinX)) / 10) * 10,
+      y: Math.round((baseY + (n.y - preMinY)) / 10) * 10,
       state: JSON.parse(JSON.stringify(n.state || {}))
     });
   });
@@ -1578,7 +1773,9 @@ function phProteusAppendPreset(key) {
       to: { nodeId: idMap[w.to.nodeId] || w.to.nodeId, pinId: w.to.pinId }
     });
   });
+  phProteusSetSelection(c, newIds);
   c.presetKey = 'custom';
+  phProteusFitView(c);
   phProteusRefreshSandbox();
 }
 
@@ -1732,18 +1929,102 @@ function phProteusNodeAction(ev, nodeId, action, delta) {
     } else if (!phProteusGetSelectedIds(c).includes(nodeId)) {
       phProteusSetSelection(c, [nodeId]);
     }
+    phProteusRefreshSandbox(true);
+    return;
   } else if (action === 'toggleBit') {
     node.state.val = node.state.val ? 0 : 1;
   } else if (action === 'step4') {
     node.state.val = ((node.state.val || 0) + Number(delta) + 16) & 0x0F;
   } else if (action === 'stepV') {
-    node.state.v = Math.max(-10, Math.min(10, Math.round(((node.state.v || 0) + Number(delta)) * 10) / 10));
+    const step = (ev && ev.shiftKey) ? (Number(delta) * 0.1) : Number(delta);
+    node.state.v = Math.max(-12, Math.min(12, Math.round(((node.state.v || 0) + step) * 10) / 10));
   } else if (action === 'pulse') {
     phProteusSolveCircuit(c, true);
-    phProteusRefreshSandbox(true);
+    phProteusRefreshLive(true);
+    return;
+  } else if (action === 'cycleWave') {
+    const order = ['sine', 'tri', 'sq'];
+    node.state.wave = order[(order.indexOf(node.state.wave || 'sine') + 1) % order.length];
+  }
+  phProteusRefreshLive(false);
+}
+
+function phProteusInspectorAction(nodeId, key, val) {
+  const c = phProteusGetCircuit();
+  const node = c.nodes.find(n => n.id === nodeId);
+  if (!node) return;
+  if (key === 'dcV') {
+    node.state.v = phPrClamp(Number(val), -12, 12);
+    const lbl = document.getElementById('phPrInspDcVal');
+    if (lbl) lbl.textContent = `${node.state.v >= 0 ? '+' : ''}${node.state.v.toFixed(1)}V`;
+    phProteusRefreshLive(false, true);
     return;
   }
-  phProteusRefreshSandbox();
+  if (key === 'dcPreset') {
+    node.state.v = phPrClamp(Number(val), -12, 12);
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'tl431R1') {
+    node.state.r1 = Math.max(0, Math.min(40, Number(val)));
+    const lbl = document.getElementById('phPrInspR1Val');
+    if (lbl) lbl.textContent = `${node.state.r1.toFixed(2)}kΩ`;
+    phProteusRefreshLive(false, true);
+    return;
+  }
+  if (key === 'tl431Preset') {
+    node.state.r1 = Number(val);
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'waveType') {
+    node.state.wave = val;
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'waveAmp') {
+    node.state.amp = Math.max(0.5, Math.min(10, Number(val)));
+    const lbl = document.getElementById('phPrInspAmpVal');
+    if (lbl) lbl.textContent = `${node.state.amp.toFixed(1)}V`;
+    phProteusRefreshLive(false, true);
+    return;
+  }
+  if (key === 'waveStep') {
+    node.state.stepDeg = Math.max(10, Math.min(90, Number(val)));
+    const lbl = document.getElementById('phPrInspStepVal');
+    if (lbl) lbl.textContent = `${node.state.stepDeg}°`;
+    phProteusRefreshLive(false, true);
+    return;
+  }
+  if (key === 'sramCell') {
+    const idx = Number(val) & 0x0F;
+    if (!Array.isArray(node.state.mem)) node.state.mem = new Array(16).fill(0);
+    const curHex = (node.state.mem[idx] & 0x0F).toString(16).toUpperCase();
+    const entered = typeof prompt === 'function' ? prompt(`Nhập giá trị Hex 4-bit (0–F) cho ô SRAM[${idx}]:`, curHex) : null;
+    if (entered !== null) {
+      const parsed = parseInt(String(entered).trim(), 16);
+      if (!Number.isNaN(parsed)) {
+        node.state.mem[idx] = parsed & 0x0F;
+        phProteusRefreshLive(false, false);
+      }
+    }
+    return;
+  }
+  if (key === 'sramWriteVal') {
+    node.state.writeVal = Number(val) & 0x0F;
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'resetReg') {
+    node.state.q = 0;
+    phProteusRefreshLive(false, false);
+    return;
+  }
+  if (key === 'clearScope') {
+    node.state.samples = [];
+    phProteusRefreshLive(false, false);
+    return;
+  }
 }
 
 function phProteusFilterLib(cat, query) {
@@ -1767,7 +2048,7 @@ function phProteusToolbarAction(action) {
   const c = phProteusGetCircuit(pid);
   if (action === 'pulseAll') {
     phProteusSolveCircuit(c, true);
-    phProteusRefreshSandbox(true);
+    phProteusRefreshLive(true);
     return;
   }
   if (action === 'toggleAutoClk') {
@@ -1778,8 +2059,9 @@ function phProteusToolbarAction(action) {
       _phProteusClkTimer = setInterval(() => {
         const cur = phProteusGetCircuit();
         if (!cur.autoClk) { phProteusStopAutoClock(); return; }
+        if (_phProteusDrag || _phProteusPan || _phProteusMarquee) return;
         phProteusSolveCircuit(cur, true);
-        phProteusRefreshSandbox(true);
+        phProteusRefreshLive(true, true);
       }, 650);
     }
   } else if (action === 'deleteNode') {
@@ -1818,19 +2100,79 @@ function phProteusToolbarAction(action) {
     c.nodes = []; c.wires = []; c.selectedPin = null; phProteusSetSelection(c, []); c.presetKey = 'blank';
     c.view = { panX: 0, panY: 0, zoom: 1.0 };
   } else if (action === 'save') {
-    try { localStorage.setItem(`ee_ph_proteus_${pid}`, JSON.stringify({ nodes: c.nodes, wires: c.wires, view: c.view })); } catch (_) {}
+    const payload = { nodes: JSON.parse(JSON.stringify(c.nodes)), wires: JSON.parse(JSON.stringify(c.wires)), view: { ...phProteusEnsureView(c) } };
+    try { localStorage.setItem(`ee_ph_proteus_${pid}`, JSON.stringify(payload)); } catch (_) {}
+    if (typeof phGetProjectState === 'function') {
+      const pSt = phGetProjectState(pid);
+      if (pSt) {
+        pSt.savedProteus = payload;
+        if (typeof phPersistState === 'function') phPersistState(false);
+      }
+    }
+    phProteusNotify('Đã lưu mạch Mini-Proteus (Local + Cloud Vault)!');
+    return;
   } else if (action === 'loadSaved') {
     try {
-      const raw = localStorage.getItem(`ee_ph_proteus_${pid}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed.nodes) && Array.isArray(parsed.wires)) {
-          phProteusPushUndo(c);
-          c.nodes = parsed.nodes; c.wires = parsed.wires; c.selectedPin = null; phProteusSetSelection(c, []); c.presetKey = 'saved';
-          if (parsed.view) c.view = parsed.view;
-        }
+      const pSt = typeof phGetProjectState === 'function' ? phGetProjectState(pid) : null;
+      let parsed = pSt && pSt.savedProteus && Array.isArray(pSt.savedProteus.nodes) ? JSON.parse(JSON.stringify(pSt.savedProteus)) : null;
+      if (!parsed) {
+        const raw = localStorage.getItem(`ee_ph_proteus_${pid}`);
+        if (raw) parsed = JSON.parse(raw);
+      }
+      if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.wires)) {
+        phProteusPushUndo(c);
+        c.nodes = parsed.nodes; c.wires = parsed.wires; c.selectedPin = null; phProteusSetSelection(c, []); c.presetKey = 'saved';
+        if (parsed.view) c.view = parsed.view;
+        phProteusNotify(`Đã mở lại mạch đã lưu (${c.nodes.length} khối, ${c.wires.length} dây)!`);
+      } else {
+        phProteusNotify('Chưa có mạch đã lưu cho dự án này!');
+        return;
+      }
+    } catch (_) {
+      phProteusNotify('Lỗi khi đọc dữ liệu mạch đã lưu!');
+      return;
+    }
+  } else if (action === 'exportJson') {
+    const payload = JSON.stringify({ version: 1, projectId: pid, nodes: c.nodes, wires: c.wires, view: phProteusEnsureView(c) }, null, 2);
+    try {
+      if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+        const blob = new Blob([payload], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `mini_proteus_${pid}.json`;
+        a.click();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        phProteusNotify(`Đã xuất file mini_proteus_${pid}.json!`);
+        return;
       }
     } catch (_) {}
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(payload).then(() => phProteusNotify('Đã copy JSON mạch vào Clipboard!'));
+    }
+    return;
+  } else if (action === 'importJson') {
+    const raw = typeof prompt === 'function' ? prompt('Dán nội dung JSON mạch Mini-Proteus để nạp:', '') : '';
+    if (!raw || !raw.trim()) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.wires)) throw new Error('Invalid');
+      const validNodes = parsed.nodes.filter(n => n && n.id && PH_PROTEUS_MODELS[n.type]);
+      const idSet = new Set(validNodes.map(n => n.id));
+      const validWires = parsed.wires.filter(w => w && w.from && w.to && idSet.has(w.from.nodeId) && idSet.has(w.to.nodeId));
+      phProteusPushUndo(c);
+      c.nodes = validNodes;
+      c.wires = validWires;
+      c.selectedPin = null;
+      phProteusSetSelection(c, []);
+      c.presetKey = 'imported';
+      if (parsed.view) c.view = parsed.view;
+      else phProteusFitView(c);
+      phProteusNotify(`Đã nhập mạch JSON (${validNodes.length} khối, ${validWires.length} dây)!`);
+    } catch (_) {
+      phProteusNotify('JSON mạch không hợp lệ!');
+      return;
+    }
   }
   phProteusRefreshSandbox();
 }
@@ -1855,22 +2197,20 @@ function phProteusStartPan(ev) {
   const svg = document.getElementById('phProteusSvg');
   if (!svg || typeof svg.getBoundingClientRect !== 'function') return;
   const c = phProteusGetCircuit();
-  const v = phProteusEnsureView(c);
-  const rect = svg.getBoundingClientRect();
-  const scaleX = (PH_PR_BASE_W / v.zoom) / Math.max(1, rect.width);
-  const scaleY = (PH_PR_BASE_H / v.zoom) / Math.max(1, rect.height);
+  const { v, scale } = phProteusGetSvgMetrics(svg, c);
+  const invScale = 1 / Math.max(0.0001, scale);
   _phProteusPan = {
     startX: ev.clientX,
     startY: ev.clientY,
     origPanX: v.panX,
     origPanY: v.panY,
-    scaleX, scaleY
+    invScale
   };
   svg.style.cursor = 'grabbing';
   const onMove = (me) => {
     if (!_phProteusPan) return;
-    v.panX = _phProteusPan.origPanX - (me.clientX - _phProteusPan.startX) * _phProteusPan.scaleX;
-    v.panY = _phProteusPan.origPanY - (me.clientY - _phProteusPan.startY) * _phProteusPan.scaleY;
+    v.panX = _phProteusPan.origPanX - (me.clientX - _phProteusPan.startX) * _phProteusPan.invScale;
+    v.panY = _phProteusPan.origPanY - (me.clientY - _phProteusPan.startY) * _phProteusPan.invScale;
     phProteusApplyViewBox(c);
   };
   const onUp = () => {
@@ -1890,6 +2230,7 @@ function phProteusStartPan(ev) {
 
 function phProteusCanvasPointerDown(ev) {
   if (!ev) return;
+  if (_phPrPointers.size >= 2) return;
   const isPanGesture = ev.button === 1 || ev.button === 2 || _phProteusSpaceDown || phProteusToolMode === 'pan';
   if (isPanGesture) {
     if (typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -2037,6 +2378,40 @@ function phProteusAttachSvgEvents() {
       const factor = e.deltaY < 0 ? 1.12 : (1 / 1.12);
       phProteusZoomAt(factor, e.clientX, e.clientY);
     }, { passive: false });
+
+    svg.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return;
+      _phPrPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (_phPrPointers.size === 2) {
+        _phProteusMarquee = null;
+        _phProteusDrag = null;
+        const pts = Array.from(_phPrPointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        _phPrPinch = { dist: Math.max(10, dist) };
+      }
+    });
+    svg.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'touch' || !_phPrPointers.has(e.pointerId)) return;
+      _phPrPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (_phPrPointers.size === 2 && _phPrPinch) {
+        const pts = Array.from(_phPrPointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const ratio = dist / Math.max(10, _phPrPinch.dist);
+        if (Math.abs(ratio - 1) > 0.025) {
+          phProteusZoomAt(ratio, midX, midY);
+          _phPrPinch.dist = Math.max(10, dist);
+        }
+      }
+    });
+    const clearTouchPtr = (e) => {
+      if (e.pointerType !== 'touch') return;
+      _phPrPointers.delete(e.pointerId);
+      if (_phPrPointers.size < 2) _phPrPinch = null;
+    };
+    svg.addEventListener('pointerup', clearTouchPtr);
+    svg.addEventListener('pointercancel', clearTouchPtr);
   }
 }
 
@@ -2100,6 +2475,31 @@ function phProteusRenderSvgHtml(c) {
       const lv = n.state.last;
       const fill = lv === 'ERR' ? '#ef4444' : lv === 'Z' ? '#f59e0b' : (phPrBit(lv) ? '#10b981' : '#1e293b');
       extraUi = `<circle cx="${n.x + m.w - 22}" cy="${n.y + 26}" r="10" fill="${fill}" stroke="#cbd5e1" stroke-width="1.5" pointer-events="none"/>`;
+    } else if (n.type === 'WAVE_GEN') {
+      const wType = n.state.wave || 'sine';
+      const wTxt = wType === 'sq' ? '⊓⊔' : wType === 'tri' ? '∧∨' : '∿';
+      extraUi = `
+        <rect x="${n.x + 8}" y="${n.y + 28}" width="32" height="22" rx="4" fill="#1e293b" stroke="#38bdf8" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','cycleWave')"/><text x="${n.x + 24}" y="${n.y + 43}" text-anchor="middle" fill="#7dd3fc" font-size="12" font-weight="bold" pointer-events="none">${wTxt}</text>
+        <rect x="${n.x + 44}" y="${n.y + 28}" width="42" height="22" rx="4" fill="#059669" class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusNodeAction(event,'${n.id}','pulse')"/><text x="${n.x + 65}" y="${n.y + 42}" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="bold" pointer-events="none">⚡ Bước</text>
+      `;
+    } else if (n.type === 'SCOPE_MINI') {
+      const sx = n.x + 38, sy = n.y + 20, sw = m.w - 48, sh = m.h - 28;
+      const midY = sy + sh / 2;
+      const samples = Array.isArray(n.state.samples) ? n.state.samples : [];
+      const polyPts = samples.length >= 2
+        ? samples.map((val, idx) => {
+          const px = sx + (idx / Math.max(1, samples.length - 1)) * sw;
+          const py = midY - (phPrClamp(val, -12, 12) / 12.5) * (sh * 0.44);
+          return `${px.toFixed(1)},${py.toFixed(1)}`;
+        }).join(' ')
+        : samples.length === 1
+          ? `${sx.toFixed(1)},${(midY - (phPrClamp(samples[0], -12, 12) / 12.5) * (sh * 0.44)).toFixed(1)} ${(sx + sw).toFixed(1)},${(midY - (phPrClamp(samples[0], -12, 12) / 12.5) * (sh * 0.44)).toFixed(1)}`
+          : '';
+      extraUi = `
+        <rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" rx="5" fill="#040812" stroke="#1e293b" stroke-width="1" pointer-events="none"/>
+        <line x1="${sx}" y1="${midY}" x2="${sx + sw}" y2="${midY}" stroke="#1e293b" stroke-dasharray="3 2" stroke-width="1" pointer-events="none"/>
+        ${polyPts ? `<polyline points="${polyPts}" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linejoin="round" pointer-events="none"/>` : `<text x="${sx + sw / 2}" y="${midY + 3}" text-anchor="middle" fill="#475569" font-size="8.5" font-family="monospace" pointer-events="none">Bấm CLK↑</text>`}
+      `;
     }
 
     const pinsSvg = m.pins.map(p => {
@@ -2183,6 +2583,82 @@ function phProteusRenderLibChipsHtml() {
   }).join('');
 }
 
+function phProteusRenderInspectorHtml(c) {
+  const selIds = phProteusGetSelectedIds(c);
+  if (selIds.length !== 1) return '';
+  const n = c.nodes.find(x => x.id === selIds[0]);
+  if (!n) return '';
+  const m = PH_PROTEUS_MODELS[n.type];
+  if (!m) return '';
+  const note = c.nodeNotes[n.id] || '';
+  const bp = typeof phGetBlueprint === 'function' ? phGetBlueprint() : null;
+  const hasPinout = !!(bp && (bp.icProfiles || []).some(ic => ic.id === n.type || ic.code === m.code));
+
+  let controls = '';
+  if (n.type === 'DC_SOURCE') {
+    const v = Number(n.state.v ?? 0);
+    controls = `
+      <label class="flex items-center gap-1.5 text-slate-300">
+        <span>Áp DC:</span>
+        <input type="range" min="-12" max="12" step="0.1" value="${v}" oninput="phProteusInspectorAction('${n.id}','dcV',this.value)" class="w-28 accent-amber-500">
+        <span id="phPrInspDcVal" class="font-mono text-amber-300 w-12 font-bold">${v >= 0 ? '+' : ''}${v.toFixed(1)}V</span>
+      </label>
+      <div class="flex flex-wrap gap-1">
+        ${[-10, -5, 0, 2.5, 5, 10].map(pv => `<button type="button" onclick="phProteusInspectorAction('${n.id}','dcPreset',${pv})" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px]">${pv >= 0 ? '+' : ''}${pv}V</button>`).join('')}
+      </div>
+    `;
+  } else if (n.type === 'TL431') {
+    const r1 = Number(n.state.r1 ?? 30.06);
+    controls = `
+      <label class="flex items-center gap-1.5 text-slate-300">
+        <span>R1:</span>
+        <input type="range" min="0" max="40" step="0.1" value="${r1}" oninput="phProteusInspectorAction('${n.id}','tl431R1',this.value)" class="w-28 accent-sky-500">
+        <span id="phPrInspR1Val" class="font-mono text-sky-300 w-16 font-bold">${r1.toFixed(2)}kΩ</span>
+      </label>
+      <button type="button" onclick="phProteusInspectorAction('${n.id}','tl431Preset',30.06)" class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 font-mono text-[10px]">Chuẩn 30.06kΩ (+10.00V)</button>
+    `;
+  } else if (n.type === 'WAVE_GEN') {
+    const w = n.state.wave || 'sine';
+    const amp = Number(n.state.amp ?? 8.0);
+    const stepDeg = Number(n.state.stepDeg ?? 30);
+    controls = `
+      <div class="inline-flex rounded bg-slate-900 border border-slate-700 p-0.5">
+        ${[['sine', 'Sin'], ['tri', 'Tam giác'], ['sq', 'Vuông']].map(([id, lb]) => `<button type="button" onclick="phProteusInspectorAction('${n.id}','waveType','${id}')" class="px-2 py-0.5 rounded text-[10px] font-bold ${w === id ? 'bg-sky-600 text-white' : 'text-slate-400'}">${lb}</button>`).join('')}
+      </div>
+      <label class="flex items-center gap-1 text-slate-300">Biên độ: <input type="range" min="1" max="10" step="0.5" value="${amp}" oninput="phProteusInspectorAction('${n.id}','waveAmp',this.value)" class="w-20 accent-sky-500"><span id="phPrInspAmpVal" class="font-mono text-sky-300 w-10">${amp.toFixed(1)}V</span></label>
+      <label class="flex items-center gap-1 text-slate-300">Bước pha: <input type="range" min="10" max="90" step="5" value="${stepDeg}" oninput="phProteusInspectorAction('${n.id}','waveStep',this.value)" class="w-16 accent-emerald-500"><span id="phPrInspStepVal" class="font-mono text-emerald-300 w-8">${stepDeg}°</span></label>
+    `;
+  } else if (n.type === '6264') {
+    const mem = Array.isArray(n.state.mem) ? n.state.mem : new Array(16).fill(0);
+    const wv = (n.state.writeVal ?? 0xA) & 0x0F;
+    controls = `
+      <label class="flex items-center gap-1 text-slate-300">Ghi mặc định (~WE=0):
+        <select onchange="phProteusInspectorAction('${n.id}','sramWriteVal',this.value)" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 font-mono text-amber-300 text-[11px]">
+          ${Array.from({ length: 16 }, (_, idx) => `<option value="${idx}" ${wv === idx ? 'selected' : ''}>0x${idx.toString(16).toUpperCase()}</option>`).join('')}
+        </select>
+      </label>
+      <div class="flex flex-wrap gap-1 items-center">
+        <span class="text-[10px] text-slate-400">16 ô SRAM (bấm sửa):</span>
+        ${mem.slice(0, 16).map((v, idx) => `<button type="button" onclick="phProteusInspectorAction('${n.id}','sramCell',${idx})" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 font-mono text-[10px] text-sky-300" title="Sửa ô ${idx}">${idx.toString(16).toUpperCase()}:${(v & 0xF).toString(16).toUpperCase()}</button>`).join('')}
+      </div>
+    `;
+  } else if (['74LS161', '74LS173', '74LS195'].includes(n.type)) {
+    controls = `<button type="button" onclick="phProteusInspectorAction('${n.id}','resetReg')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-mono">Reset Q = 0</button>`;
+  } else if (n.type === 'SCOPE_MINI') {
+    controls = `<button type="button" onclick="phProteusInspectorAction('${n.id}','clearScope')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-[11px]">Xóa sóng</button>`;
+  }
+
+  return `
+    <div class="px-3 py-2 rounded-xl bg-slate-950/90 border border-sky-500/35 text-xs flex flex-wrap items-center gap-2.5">
+      <span class="font-mono font-bold text-sky-300">🔧 ${phPrEsc(m.code)}</span>
+      <span class="text-slate-400 text-[11px]">${phPrEsc(m.label)}</span>
+      ${note ? `<span class="font-mono text-emerald-300 text-[11px] px-1.5 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30">${phPrEsc(note)}</span>` : ''}
+      ${controls}
+      ${hasPinout ? `<button type="button" onclick="phJumpToIc('${phPrEsc(n.type)}')" class="ml-auto px-2 py-0.5 rounded bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 border border-violet-500/40 text-[11px] font-semibold">Soi chân IC</button>` : ''}
+    </div>
+  `;
+}
+
 function phProteusRefreshSvgOnly() {
   const c = phProteusGetCircuit();
   phProteusSolveCircuit(c, false);
@@ -2190,6 +2666,31 @@ function phProteusRefreshSvgOnly() {
   if (wrap) {
     wrap.innerHTML = phProteusRenderSvgHtml(c);
     phProteusAttachSvgEvents();
+  }
+}
+
+function phProteusRefreshLive(skipSolve, keepInspector) {
+  const c = phProteusGetCircuit();
+  if (!skipSolve) phProteusSolveCircuit(c, false);
+  const wrap = document.getElementById('phProteusCanvasWrap');
+  if (wrap) {
+    wrap.innerHTML = phProteusRenderSvgHtml(c);
+    phProteusAttachSvgEvents();
+  } else {
+    phProteusRefreshSandbox(true);
+    return;
+  }
+  const warnEl = document.getElementById('phPrWarningsMount');
+  if (warnEl) {
+    warnEl.innerHTML = c.warnings.length
+      ? `<div class="px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500 text-xs text-rose-200 font-semibold space-y-0.5">${c.warnings.map(w => `<div>⚠️ ${phPrEsc(w)}</div>`).join('')}</div>`
+      : '';
+  }
+  const statEl = document.getElementById('phPrStatusCount');
+  if (statEl) statEl.textContent = `IC/Khối: ${c.nodes.length} • Dây nối: ${c.wires.length}`;
+  if (!keepInspector) {
+    const inspEl = document.getElementById('phPrInspectorMount');
+    if (inspEl) inspEl.innerHTML = phProteusRenderInspectorHtml(c);
   }
 }
 
@@ -2243,13 +2744,13 @@ function phRenderProteusSandbox(bp, alreadySolved) {
         <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800">
           ${[
             ['all', `Tất cả (${Object.keys(PH_PROTEUS_MODELS).length})`],
-            ['io', 'Nguồn & Đo (7)'],
+            ['io', 'Nguồn & Đo (9)'],
             ['digital', 'Digital TTL (16)'],
             ['analog', 'Analog & Mixed (8)']
           ].map(([cat, lbl]) => `
             <button type="button" onclick="phProteusFilterLib('${cat}')" class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${phProteusLibCat === cat ? 'bg-sky-600 text-white border-sky-400' : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'}">${lbl}</button>
           `).join('')}
-          <input id="phPrLibSearch" type="text" value="${phPrEsc(phProteusLibQuery)}" oninput="phProteusFilterLib(null,this.value)" placeholder="Tìm nhanh IC (74LS283, TL074, AD633...)"
+          <input id="phPrLibSearch" type="text" value="${phPrEsc(phProteusLibQuery)}" oninput="phProteusFilterLib(null,this.value)" placeholder="Tìm nhanh IC (74LS283, TL074, WAVE_GEN...)"
             class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 ml-auto w-52">
         </div>
         <div id="phPrLibChipsWrap" class="flex flex-wrap gap-1.5">
@@ -2266,22 +2767,30 @@ function phRenderProteusSandbox(bp, alreadySolved) {
             <button type="button" onclick="phProteusToolbarAction('dupNode')" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 font-semibold" title="Nhân bản cả cụm (Ctrl+D)">📋 Nhân bản</button>
             <button type="button" onclick="phProteusToolbarAction('deleteNode')" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold">🗑 Xóa (${selIds.length})</button>
           ` : ''}
-          <div class="flex items-center gap-1.5 ml-auto">
-            <button type="button" onclick="phProteusToolbarAction('save')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700">💾 Lưu</button>
-            <button type="button" onclick="phProteusToolbarAction('loadSaved')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">📂 Mở lưu</button>
+          <div class="flex items-center gap-1.5 ml-auto flex-wrap">
+            <button type="button" onclick="phProteusToolbarAction('save')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700" title="Lưu Local + Cloud Vault">💾 Lưu</button>
+            <button type="button" onclick="phProteusToolbarAction('loadSaved')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700" title="Mở mạch đã lưu">📂 Mở lưu</button>
+            <button type="button" onclick="phProteusToolbarAction('exportJson')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700" title="Xuất file JSON mạch">⬇ JSON</button>
+            <button type="button" onclick="phProteusToolbarAction('importJson')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-violet-300 border border-slate-700" title="Nhập mạch từ JSON">⬆ Nhập</button>
           </div>
         </div>
 
-        ${c.selectedPin ? `
-          <div class="px-3 py-1.5 rounded-lg bg-sky-950/60 border border-sky-400/60 text-xs text-sky-200 font-mono">
-            🔌 Đang nối từ: <b>${phPrEsc(c.selectedPin.nodeId)}.${phPrEsc(c.selectedPin.pinId)}</b> → Di chuột và bấm chân đích để nối dây (nhấn Esc để hủy).
-          </div>
-        ` : ''}
-        ${c.warnings.length ? `
-          <div class="px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500 text-xs text-rose-200 font-semibold space-y-0.5">
-            ${c.warnings.map(w => `<div>⚠️ ${phPrEsc(w)}</div>`).join('')}
-          </div>
-        ` : ''}
+        <div id="phPrInspectorMount">${phProteusRenderInspectorHtml(c)}</div>
+
+        <div id="phPrWireHintMount">
+          ${c.selectedPin ? `
+            <div class="px-3 py-1.5 rounded-lg bg-sky-950/60 border border-sky-400/60 text-xs text-sky-200 font-mono">
+              🔌 Đang nối từ: <b>${phPrEsc(c.selectedPin.nodeId)}.${phPrEsc(c.selectedPin.pinId)}</b> → Di chuột và bấm chân đích để nối dây (nhấn Esc để hủy).
+            </div>
+          ` : ''}
+        </div>
+        <div id="phPrWarningsMount">
+          ${c.warnings.length ? `
+            <div class="px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500 text-xs text-rose-200 font-semibold space-y-0.5">
+              ${c.warnings.map(w => `<div>⚠️ ${phPrEsc(w)}</div>`).join('')}
+            </div>
+          ` : ''}
+        </div>
       </div>
 
       <!-- 2. Infinite Pan/Zoom/Marquee Schematic Canvas with Floating HUD -->
@@ -2297,7 +2806,7 @@ function phRenderProteusSandbox(bp, alreadySolved) {
         <!-- Bottom-Right Zoom & Fit HUD -->
         <div class="absolute bottom-2.5 right-2.5 z-10 inline-flex items-center gap-1 rounded-xl bg-slate-900/90 backdrop-blur border border-slate-700 px-1.5 py-1 text-xs shadow-lg font-mono">
           <button type="button" onclick="phProteusZoomAt(1/1.2)" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold" title="Thu nhỏ (-)">−</button>
-          <button id="phPrZoomBadge" type="button" onclick="phProteusGetCircuit().view.zoom=1; phProteusApplyViewBox(phProteusGetCircuit());" class="px-2 h-7 rounded-lg hover:bg-slate-800 text-sky-300 font-bold" title="Đặt lại 100%">${Math.round(v.zoom * 100)}%</button>
+          <button id="phPrZoomBadge" type="button" onclick="phProteusResetZoom100()" class="px-2 h-7 rounded-lg hover:bg-slate-800 text-sky-300 font-bold" title="Đặt lại 100%">${Math.round(v.zoom * 100)}%</button>
           <button type="button" onclick="phProteusZoomAt(1.2)" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold" title="Phóng to (+)">+</button>
           <button type="button" onclick="phProteusFitView()" class="px-2 h-7 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/40 font-sans text-[11px] font-bold" title="Căn vừa toàn bộ mạch (Phím 0)">⊡ Vừa khung</button>
         </div>
@@ -2312,7 +2821,7 @@ function phRenderProteusSandbox(bp, alreadySolved) {
           <div class="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5 text-[11px]">
             ${[
               ['digital', 'Mẫu Digital / SAP-1 (9)'],
-              ['analog', 'Mẫu Analog & Mixed (8)'],
+              ['analog', 'Mẫu Analog & Mixed (9)'],
               ['all', `Tất cả (${allPresets.length})`]
             ].map(([cat, lbl]) => `
               <button type="button" onclick="phProteusSetPresetCat('${cat}')" class="px-2.5 py-1 rounded font-semibold ${activePresetCat === cat ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'}">${lbl}</button>
@@ -2334,7 +2843,7 @@ function phRenderProteusSandbox(bp, alreadySolved) {
 
       <div class="px-3 py-2 bg-slate-900/70 border border-slate-800 rounded-xl text-[11px] text-slate-400 flex flex-wrap gap-3 justify-between">
         <span>Phím tắt: <b class="text-slate-200">V</b> Chọn vùng • <b class="text-slate-200">H / Space</b> Kéo bảng • <b class="text-slate-200">+ / − / 0</b> Zoom & Vừa khung • <b class="text-slate-200">Ctrl+A/C/V/D/Z/Y</b> • <b class="text-slate-200">←↑→↓</b> Dịch 10px • <b class="text-slate-200">Del</b> Xóa</span>
-        <span class="font-mono text-slate-300">IC/Khối: ${c.nodes.length} • Dây nối: ${c.wires.length}</span>
+        <span id="phPrStatusCount" class="font-mono text-slate-300">IC/Khối: ${c.nodes.length} • Dây nối: ${c.wires.length}</span>
       </div>
     </div>
   `;
