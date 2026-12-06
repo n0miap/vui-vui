@@ -41,6 +41,96 @@
         font-size: 16px !important; /* Ngăn iOS/Android tự zoom giao diện khi bấm vào ô nhập */
       }
     }
+    /* Projects Hub: accessible <details>, tab underline & responsive tables */
+    .ph-subtab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 2px solid #38bdf8;
+    }
+    summary.ph-summary {
+      list-style: none;
+    }
+    summary.ph-summary::-webkit-details-marker {
+      display: none;
+    }
+    summary.ph-summary::before {
+      content: "▸";
+      display: inline-block;
+      flex-shrink: 0;
+      font-size: 0.85em;
+      color: #94a3b8;
+      transform: rotate(0deg);
+    }
+    details[open] > summary.ph-summary::before {
+      transform: rotate(90deg);
+      color: #38bdf8;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      summary.ph-summary::before {
+        transition: transform 0.2s ease;
+      }
+      details::details-content {
+        interpolate-size: allow-keywords;
+        overflow: clip;
+        contain: layout;
+        transition: block-size 0.25s ease, content-visibility 0.25s ease allow-discrete;
+      }
+      details:not([open])::details-content {
+        block-size: 0;
+      }
+    }
+    .ph-table-wrap {
+      overflow: auto;
+      max-inline-size: 100%;
+      container-type: inline-size;
+    }
+    .ph-table-wrap thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+    }
+    @container (width < 600px) {
+      .ph-table-wrap table,
+      .ph-table-wrap thead,
+      .ph-table-wrap tbody,
+      .ph-table-wrap tr,
+      .ph-table-wrap th,
+      .ph-table-wrap td {
+        display: block;
+      }
+      .ph-table-wrap thead {
+        display: none;
+      }
+      .ph-table-wrap tbody tr {
+        padding: 0.5rem 0.65rem;
+        border-bottom: 1px solid rgba(30, 41, 59, 0.9);
+      }
+      .ph-table-wrap tbody th,
+      .ph-table-wrap tbody td {
+        padding: 0.25rem 0 !important;
+        text-align: left !important;
+      }
+      .ph-table-wrap tbody td[data-label]::before {
+        content: attr(data-label) ": ";
+        font-weight: 600;
+        color: #94a3b8;
+        margin-inline-end: 0.25rem;
+      }
+    }
+    @keyframes phWireDash {
+      to { stroke-dashoffset: -24; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .ph-wire-flow {
+        stroke-dasharray: 8 4;
+        animation: phWireDash 0.8s linear infinite;
+      }
+    }
+    .ph-sim-canvas {
+      image-rendering: auto;
+      background: #050912;
+    }
   </style>
 </head>
 <body class="min-h-screen pb-24">
@@ -206,6 +296,11 @@
           <i data-lucide="boxes" class="w-3.5 h-3.5"></i>
           <span>Kho Linh Kiện</span>
         </button>
+        <button id="appSwitchBtn_projects" onclick="switchWorkspaceApp('projects')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white">
+          <i data-lucide="folder-kanban" class="w-3.5 h-3.5 text-violet-400"></i>
+          <span>Dự Án Lab</span>
+          <span id="phHeaderBadge" class="inline-flex items-center text-[10px] px-1.5 py-0.2 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30 font-mono">2</span>
+        </button>
         <button id="appSwitchBtn_bedlight" onclick="switchWorkspaceApp('bedlight')" class="hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white">
           <i data-lucide="lamp-desk" class="w-3.5 h-3.5 text-cyan-400"></i>
           <span>Bedlight &amp; FFT</span>
@@ -325,6 +420,9 @@
 
   <!-- ================= VIEW SMART BEDLIGHT & FFT PRO (TÍCH HỢP CHUNG) ================= -->
   <section id="bedlightAppView" class="hidden max-w-6xl mx-auto px-4 mt-4 pb-8"></section>
+
+  <!-- ================= VIEW DỰ ÁN LAB (SAP-1 8-BIT & ANALOG COMPUTER) ================= -->
+  <section id="projectsAppView" class="hidden max-w-6xl mx-auto px-4 mt-4 pb-10"></section>
 
   <!-- ================= MODAL 1: QUẢN LÝ & VẼ SƠ ĐỒ HỘP NHỰA TỰ DO ================= -->
   <div id="boxesModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-4">
@@ -1170,13 +1268,18 @@
           <div id="projectsList" class="flex flex-col gap-3 max-h-[420px] overflow-y-auto pr-1"></div>
         </div>
 
-        <div class="flex items-center justify-between pt-2 border-t border-slate-800">
+        <div class="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-slate-800">
           <button type="button" onclick="viewAllInUseParts()" class="text-xs text-sky-400 hover:underline flex items-center gap-1 transition">
             <i data-lucide="zap" class="w-3.5 h-3.5"></i> Xem toàn bộ linh kiện đang cắm trên kho
           </button>
-          <button type="button" onclick="closeProjectsModal()" class="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">
-            Đóng
-          </button>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="closeProjectsModal(); switchWorkspaceApp('projects');" class="px-3 py-1.5 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 border border-violet-500/40 text-xs font-semibold transition">
+              Mở Dự Án Lab →
+            </button>
+            <button type="button" onclick="closeProjectsModal()" class="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">
+              Đóng
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -2133,19 +2236,22 @@
 
     <!-- ================= CÁC THƯ VIỆN & MODULE CODE (GIỐNG #INCLUDE TRONG ARDUINO/ESP32) ================= -->
   <script src="js/ai_cache.js?v=2.1.12"></script>
-  <script src="js/data.js?v=3.3.2"></script>
-  <script src="js/auth.js?v=3.5.1"></script>
-  <script src="js/cloud.js?v=3.5.0"></script>
+  <script src="js/data.js?v=3.8.0"></script>
+  <script src="js/auth.js?v=3.8.0"></script>
+  <script src="js/cloud.js?v=3.8.0"></script>
   <script src="js/ai.js?v=3.5.0"></script>
 
   <script src="js/knowledge_db.js?v=2.1.12"></script>
   <script src="js/pinout.js?v=3.5.0"></script>
   <script src="js/boxes.js?v=2.1.12"></script>
   <script src="js/projects.js?v=3.5.0"></script>
+  <script src="js/project_blueprints.js?v=1.1.0"></script>
+  <script src="js/projects_sim.js?v=1.0.0"></script>
+  <script src="js/projects_hub.js?v=1.1.0"></script>
   <script src="js/batch_scan.js?v=3.5.0"></script>
   <script src="js/achievement74.js?v=3.3.2"></script>
-  <script src="js/bedlight.js?v=3.7.0"></script>
-  <script src="js/app.js?v=3.5.0"></script>
+  <script src="js/bedlight.js?v=3.8.1"></script>
+  <script src="js/app.js?v=3.8.0"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {

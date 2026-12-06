@@ -11,6 +11,9 @@
       localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
       localStorage.setItem('ee_inventory_categories', JSON.stringify(categories));
       localStorage.setItem('ee_inventory_projects', JSON.stringify(projects));
+      if (typeof projectWorkspaceState !== 'undefined') {
+        try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState || {})); } catch (_) {}
+      }
 
       if (typeof isAuthenticated === 'function' && isAuthenticated()) {
         if (_eeCloudSaveInFlight) {
@@ -30,6 +33,7 @@
               parts,
               categories,
               projects,
+              projectWorkspaceState: (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState) ? projectWorkspaceState : {},
               secrets: typeof collectUserSecretsForVault === 'function' ? collectUserSecretsForVault() : {},
             };
             const encryptedEnv = await encryptVaultJson(
@@ -123,6 +127,7 @@
                 localStorage.setItem('ee_inventory_auto_backup', JSON.stringify({
                   savedAt: new Date().toISOString(),
                   boxes, parts, categories, projects,
+                  projectWorkspaceState: (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState) ? projectWorkspaceState : {},
                 }));
               } catch (e) {}
 
@@ -133,6 +138,10 @@
                 if (Array.isArray(data.boxes)) boxes = data.boxes;
                 if (Array.isArray(data.categories)) categories = data.categories;
                 if (Array.isArray(data.projects)) projects = data.projects;
+                if (data.projectWorkspaceState && typeof data.projectWorkspaceState === 'object') {
+                  projectWorkspaceState = data.projectWorkspaceState;
+                  try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState)); } catch (_) {}
+                }
               }
 
               activePreviewBoxId = boxes[0]?.id || null;
@@ -141,6 +150,7 @@
               populateProjectDatalist();
               renderProjectQuickChips();
               renderParts();
+              if (typeof refreshProjectsHubIfOpen === 'function') refreshProjectsHubIfOpen();
             }
             updateSyncBadge('synced');
             if (typeof scheduleSdAutoBackup === 'function') scheduleSdAutoBackup('pull');
@@ -174,6 +184,10 @@
           if (Array.isArray(bkp.boxes)) boxes = bkp.boxes;
           if (Array.isArray(bkp.categories)) categories = bkp.categories;
           if (Array.isArray(bkp.projects)) projects = bkp.projects;
+          if (bkp.projectWorkspaceState && typeof bkp.projectWorkspaceState === 'object') {
+            projectWorkspaceState = bkp.projectWorkspaceState;
+            try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState)); } catch (_) {}
+          }
           window._eeAuthJustSynced = true;
           init();
           saveData();
@@ -304,7 +318,12 @@
     }
 
     function exportJSON() {
-      const payload = { version: 2, exportedAt: new Date().toISOString(), boxes, parts, categories, projects };
+      const payload = {
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        boxes, parts, categories, projects,
+        projectWorkspaceState: (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState) ? projectWorkspaceState : {},
+      };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -350,6 +369,10 @@
             if (Array.isArray(imported.boxes)) boxes = imported.boxes;
             if (Array.isArray(imported.categories)) categories = imported.categories;
             if (Array.isArray(imported.projects)) projects = imported.projects;
+            if (imported.projectWorkspaceState && typeof imported.projectWorkspaceState === 'object') {
+              projectWorkspaceState = imported.projectWorkspaceState;
+              try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState)); } catch (_) {}
+            }
           } else if (Array.isArray(imported)) {
             parts = imported;
           } else {
@@ -494,6 +517,7 @@
           parts,
           categories,
           projects,
+          projectWorkspaceState: (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState) ? projectWorkspaceState : {},
         };
         const jsonStr = JSON.stringify(payload, null, 2);
         const blob = new Blob([jsonStr], { type: 'application/json' });

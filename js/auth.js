@@ -523,6 +523,12 @@ function applyDecodedVaultToMemory(vaultData) {
   }
   if (Array.isArray(vaultData.projects)) projects = vaultData.projects;
   else projects = [];
+  if (typeof projectWorkspaceState !== 'undefined') {
+    projectWorkspaceState = (vaultData.projectWorkspaceState && typeof vaultData.projectWorkspaceState === 'object')
+      ? vaultData.projectWorkspaceState
+      : {};
+    try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState)); } catch (_) {}
+  }
 
   localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
   localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
@@ -887,6 +893,7 @@ async function _handleAuthRegister() {
       parts: initParts,
       categories: initCats,
       projects: initProjects,
+      projectWorkspaceState: (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState) ? projectWorkspaceState : {},
       secrets: initSecrets,
     };
     const encryptedEnv = await encryptVaultJson(plainVault, keys.encKey, keys.macKey, saltB64);
@@ -967,7 +974,8 @@ function handleAuthLogout(skipConfirm = false) {
   boxes = [];
   categories = [...DEFAULT_CATEGORIES];
   projects = [];
-  ['ee_inventory_parts', 'ee_inventory_boxes', 'ee_inventory_categories', 'ee_inventory_projects', 'ee_inventory_auto_backup', 'ee_gemini_api_key', 'ee_openai_api_key'].forEach((k) => {
+  if (typeof projectWorkspaceState !== 'undefined') projectWorkspaceState = {};
+  ['ee_inventory_parts', 'ee_inventory_boxes', 'ee_inventory_categories', 'ee_inventory_projects', 'ee_project_workspace_state', 'ee_inventory_auto_backup', 'ee_gemini_api_key', 'ee_openai_api_key'].forEach((k) => {
     try { localStorage.removeItem(k); } catch (_) {}
   });
   if (typeof updateAiSettingsUI === 'function') updateAiSettingsUI();
@@ -1068,6 +1076,7 @@ async function handleChangePassword(e) {
       parts,
       categories,
       projects,
+      projectWorkspaceState: (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState) ? projectWorkspaceState : {},
       secrets: collectUserSecretsForVault(),
     };
     const newEnv = await encryptVaultJson(plainVault, newKeys.encKey, newKeys.macKey, newSaltB64);

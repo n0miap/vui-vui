@@ -110,6 +110,14 @@
       { id: 'proj_2', name: 'Mạch Analog Lorenz', note: 'Mạch hỗn loạn Lorenz Attractor' }
     ];
     let projects = JSON.parse(localStorage.getItem('ee_inventory_projects')) || DEFAULT_PROJECTS;
+    let projectWorkspaceState = (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem('ee_project_workspace_state') || 'null');
+        return (raw && typeof raw === 'object') ? raw : {};
+      } catch (_) {
+        return {};
+      }
+    })();
     let selectedInUseProject = 'all';
     let currentCategory = 'Tất cả';
     let currentViewMode = 'all'; // 'all' | 'favorite' | 'inuse' | 'shopping'
@@ -940,6 +948,12 @@
       'CD4053': {"desc": "Bộ chuyển mạch Analog 2 kênh 3 cụm (Triple 2-Channel Analog MUX/DEMUX)", "pkg": "DIP-16", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
       'CD4066': {"desc": "4 công tắc song công Analog/Digital độc lập trở kháng thấp (Quad Bilateral Switch)", "pkg": "DIP-14", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
       'DG408': {"desc": "Bộ dồn kênh Analog 8 kênh CMOS điện áp cao ±15V nội trở bật cực thấp 100Ω", "pkg": "DIP-16", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
+      'DG412': {"desc": "4 công tắc Analog CMOS ±20V Thường Mở nhận thẳng lệnh logic 0V/+5V (Quad SPST NO)", "pkg": "DIP-16", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
+      'DG412DJ': {"desc": "4 công tắc Analog CMOS ±20V Thường Mở nhận thẳng 0V/+5V (R_on ≤ 35Ω)", "pkg": "DIP-16", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
+      'DG413DJ': {"desc": "4 công tắc Analog CMOS ±20V (2 NO + 2 NC) nhận thẳng logic 0V/+5V", "pkg": "DIP-16", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
+      'AD633': {"desc": "IC nhân tương tự 4 góc phần tư độ chính xác cao (W = XY/10V + Z)", "pkg": "DIP-8", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
+      'AD633JN': {"desc": "IC nhân tương tự 4 góc phần tư bản DIP-8 (Pin 8=+12V, Pin 5=-12V)", "pkg": "DIP-8", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
+      'AD633JNZ': {"desc": "IC nhân tương tự 4 góc phần tư bản DIP-8 không chì (Pin 8=+12V, Pin 5=-12V)", "pkg": "DIP-8", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
       'MAX318': {"desc": "Công tắc Analog CMOS tốc độ cao nội trở cực thấp thời gian trễ dưới 10ns", "pkg": "DIP-8", "cat": "Analog / Op-Amp", "subCat": "Tham Chiếu Áp & Mux/Switch Analog"},
 
       // Voltage Regulators & Power
@@ -965,6 +979,9 @@
       'AT28C64B': { desc: 'Bộ nhớ EEPROM song song 64K (8K x 8-bit Parallel EEPROM)', pkg: 'DIP-28', cat: 'Logic IC' },
       'AT28C256': { desc: 'Bộ nhớ EEPROM song song 256K (32K x 8-bit Parallel EEPROM)', pkg: 'DIP-28', cat: 'Logic IC' },
       'HM62256': { desc: 'Bộ nhớ RAM tĩnh SRAM 32K x 8-bit tốc độ cao (Static RAM)', pkg: 'DIP-28', cat: 'Logic IC' },
+      '6264': { desc: 'Bộ nhớ RAM tĩnh SRAM CMOS 8K x 8-bit không đảo bit (Static RAM)', pkg: 'DIP-28', cat: 'Logic IC', subCat: 'Bộ Nhớ & Thanh Ghi' },
+      'HM6264': { desc: 'Bộ nhớ RAM tĩnh SRAM CMOS 8K x 8-bit không đảo bit (Hitachi)', pkg: 'DIP-28', cat: 'Logic IC', subCat: 'Bộ Nhớ & Thanh Ghi' },
+      'UM6264': { desc: 'Bộ nhớ RAM tĩnh SRAM CMOS 8K x 8-bit không đảo bit (UMC)', pkg: 'DIP-28', cat: 'Logic IC', subCat: 'Bộ Nhớ & Thanh Ghi' },
       '24C02': { desc: 'Bộ nhớ EEPROM nối tiếp I2C 2Kbit', pkg: 'DIP-8 / SOP-8', cat: 'Logic IC' },
       '24C08': { desc: 'Bộ nhớ EEPROM nối tiếp I2C 8Kbit', pkg: 'DIP-8 / SOP-8', cat: 'Logic IC' },
       '24C32': { desc: 'Bộ nhớ EEPROM nối tiếp I2C 32Kbit', pkg: 'DIP-8 / SOP-8', cat: 'Logic IC' },

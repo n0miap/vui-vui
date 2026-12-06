@@ -687,13 +687,18 @@ function buildBedlightUI() {
 
 function updateAppSwitcherStyles() {
   const isBed = blCurrentApp === 'bedlight';
+  const isProj = blCurrentApp === 'projects';
+  const isInv = !isBed && !isProj;
   const activeCls = 'bg-emerald-600 text-white border-emerald-400 shadow-md shadow-emerald-950/50';
+  const activeProjCls = 'bg-violet-600 text-white border-violet-400 shadow-md shadow-violet-950/50';
   const activeBedCls = 'bg-cyan-600 text-white border-cyan-400 shadow-md shadow-cyan-950/50';
   const idleCls = 'bg-slate-800/80 text-slate-300 border-slate-700 hover:text-white hover:bg-slate-800';
 
   const invBtn = blEl('appSwitchBtn_inventory');
+  const projBtn = blEl('appSwitchBtn_projects');
   const bedBtn = blEl('appSwitchBtn_bedlight');
-  if (invBtn) invBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${!isBed ? activeCls : idleCls}`;
+  if (invBtn) invBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isInv ? activeCls : idleCls}`;
+  if (projBtn) projBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isProj ? activeProjCls : idleCls}`;
   if (bedBtn) bedBtn.className = `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap ${isBed ? activeBedCls : idleCls}`;
 }
 
@@ -701,13 +706,17 @@ async function switchWorkspaceApp(targetApp) {
   if (targetApp === 'bedlight' && typeof isOwnerAccount === 'function' && !isOwnerAccount()) {
     targetApp = 'inventory';
   }
-  blCurrentApp = targetApp === 'bedlight' ? 'bedlight' : 'inventory';
+  if (targetApp === 'bedlight') blCurrentApp = 'bedlight';
+  else if (targetApp === 'projects') blCurrentApp = 'projects';
+  else blCurrentApp = 'inventory';
+
   sessionStorage.setItem('ee_active_workspace_app', blCurrentApp);
   updateAppSwitcherStyles();
 
+  const showInventory = blCurrentApp === 'inventory';
   const desktopActions = blEl('inventoryDesktopActions');
   if (desktopActions) {
-    if (blCurrentApp === 'bedlight') {
+    if (!showInventory) {
       desktopActions.classList.add('hidden');
       desktopActions.classList.remove('sm:flex');
     } else {
@@ -723,9 +732,20 @@ async function switchWorkspaceApp(targetApp) {
   invIds.forEach(id => {
     const el = blEl(id);
     if (!el) return;
-    if (blCurrentApp === 'bedlight') el.classList.add('hidden');
+    if (!showInventory) el.classList.add('hidden');
     else el.classList.remove('hidden');
   });
+
+  const projView = blEl('projectsAppView');
+  if (projView) {
+    if (blCurrentApp === 'projects') {
+      if (typeof renderProjectsWorkspace === 'function') renderProjectsWorkspace();
+      projView.classList.remove('hidden');
+    } else {
+      if (typeof phStopSimLoop === 'function') phStopSimLoop();
+      projView.classList.add('hidden');
+    }
+  }
 
   const bedView = blEl('bedlightAppView');
   if (blCurrentApp === 'bedlight') {
@@ -2977,6 +2997,8 @@ function startOwnerBedlightOnUnlock() {
   if (typeof isOwnerAccount === 'function' && !isOwnerAccount()) return;
   if (blCurrentApp === 'bedlight') {
     switchWorkspaceApp('bedlight');
+  } else if (blCurrentApp === 'projects') {
+    switchWorkspaceApp('projects');
   } else {
     updateAppSwitcherStyles();
     blRefreshStatus(false);

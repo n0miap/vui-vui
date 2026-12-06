@@ -649,6 +649,7 @@
       }).join('');
 
       lucide.createIcons();
+      if (typeof refreshProjectsHubIfOpen === 'function') refreshProjectsHubIfOpen();
     }
 
     // THAO TÁC SỐ LƯỢNG TRONG HỘP & CẮM MẠCH
@@ -1050,6 +1051,9 @@
     function bootAuthenticatedApp() {
       init();
       if (typeof setupPinoutClipboardPaste === 'function') setupPinoutClipboardPaste();
+      if (sessionStorage.getItem('ee_active_workspace_app') === 'projects' && typeof switchWorkspaceApp === 'function') {
+        switchWorkspaceApp('projects');
+      }
     }
 
     if (typeof initAuthGate === 'function') {
