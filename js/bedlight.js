@@ -761,6 +761,7 @@ async function switchWorkspaceApp(targetApp) {
     } else {
       if (typeof phProteusStopAutoClock === 'function') phProteusStopAutoClock();
       if (typeof phProteusFlushDraftSave === 'function') phProteusFlushDraftSave();
+      if (typeof phProteusClosePropModal === 'function') phProteusClosePropModal();
       protView.classList.add('hidden');
     }
   }

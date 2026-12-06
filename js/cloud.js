@@ -151,6 +151,8 @@
               renderProjectQuickChips();
               renderParts();
               if (typeof refreshProjectsHubIfOpen === 'function') refreshProjectsHubIfOpen();
+              if (typeof phProteusSyncLibraryCacheFromWorkspace === 'function') phProteusSyncLibraryCacheFromWorkspace();
+              if (typeof phProteusRefreshUserLibraryMount === 'function') phProteusRefreshUserLibraryMount();
             }
             updateSyncBadge('synced');
             if (typeof scheduleSdAutoBackup === 'function') scheduleSdAutoBackup('pull');
@@ -190,6 +192,8 @@
           }
           window._eeAuthJustSynced = true;
           init();
+          if (typeof phProteusSyncLibraryCacheFromWorkspace === 'function') phProteusSyncLibraryCacheFromWorkspace();
+          if (typeof phProteusRefreshUserLibraryMount === 'function') phProteusRefreshUserLibraryMount();
           saveData();
           closeSettingsModal();
           alert(`Đã khôi phục thành công ${parts.length} linh kiện!`);
@@ -380,6 +384,8 @@
           }
           window._eeAuthJustSynced = true;
           init();
+          if (typeof phProteusSyncLibraryCacheFromWorkspace === 'function') phProteusSyncLibraryCacheFromWorkspace();
+          if (typeof phProteusRefreshUserLibraryMount === 'function') phProteusRefreshUserLibraryMount();
           await saveData();
           closeSettingsModal();
           alert(`Đã khôi phục thành công ${boxes.length} sơ đồ hộp, ${categories.length} phân loại, ${projects.length} dự án và ${parts.length} mã linh kiện!`);

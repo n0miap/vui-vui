@@ -528,6 +528,7 @@ function applyDecodedVaultToMemory(vaultData) {
       ? vaultData.projectWorkspaceState
       : {};
     try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState)); } catch (_) {}
+    if (typeof phProteusSyncLibraryCacheFromWorkspace === 'function') phProteusSyncLibraryCacheFromWorkspace();
   }
 
   localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
@@ -655,6 +656,7 @@ async function initAuthGate() {
       if (!acc || acc.authVerifier !== saved.authVerifier) {
         // Tài khoản đã đổi mật khẩu hoặc không còn hợp lệ
         _clearSessionStorage();
+        if (typeof phProteusResetSessionCache === 'function') phProteusResetSessionCache();
       } else {
         window.eeAuthSession.role = acc.role || saved.role || 'member';
         window.eeAuthSession.displayName = acc.displayName || saved.displayName;
