@@ -2168,6 +2168,43 @@ function phProteusSnapNodePos(n, freeMode) {
   return n;
 }
 
+function phProteusIsFreeMode(shiftKey) {
+  return phProteusSnapGrid ? !!shiftKey : !shiftKey;
+}
+
+function phProteusCountOffGridNodes(c) {
+  if (!c || !Array.isArray(c.nodes)) return 0;
+  let cnt = 0;
+  c.nodes.forEach(n => {
+    if (!n) return;
+    const probe = { type: n.type, x: n.x, y: n.y };
+    phProteusSnapNodePos(probe, false);
+    if (Math.abs(probe.x - n.x) >= 0.5 || Math.abs(probe.y - n.y) >= 0.5) cnt++;
+  });
+  return cnt;
+}
+
+function phProteusSnapAllToGrid() {
+  const c = phProteusGetCircuit();
+  if (!c || !Array.isArray(c.nodes) || c.nodes.length === 0) {
+    phProteusNotify('Chưa có linh kiện nào trên bảng mạch!');
+    return 0;
+  }
+  const offCnt = phProteusCountOffGridNodes(c);
+  if (offCnt === 0) {
+    phProteusNotify('✓ Toàn bộ linh kiện & điểm bẻ đã khớp lưới 20px!');
+    return 0;
+  }
+  phProteusPushUndo(c);
+  c.nodes.forEach(n => phProteusSnapNodePos(n, false));
+  c._wireClickPt = null;
+  c.presetKey = 'custom';
+  phProteusScheduleDraftSave(null, c);
+  phProteusRefreshLive(true);
+  phProteusNotify(`⊞ Đã căn lưới 20px cho ${offCnt} khối/điểm bẻ!`);
+  return offCnt;
+}
+
 function phProteusClonePreset(key) {
   const pre = PH_PROTEUS_PRESETS[key] || PH_PROTEUS_PRESETS.sap1_addsub;
   const nodes = JSON.parse(JSON.stringify(pre.nodes)).map(n => phProteusSnapNodePos(n, false));
@@ -2206,11 +2243,21 @@ try {
     if (savedWs === 'ortho' || savedWs === 'curve') phProteusWireStyle = savedWs;
   }
 } catch (_) {}
+let phProteusSnapGrid = true; // true = 20px grid + axis lock (Shift unlocks); false = free (Shift locks)
+try {
+  if (typeof localStorage !== 'undefined') {
+    const savedSg = localStorage.getItem('ee_ph_proteus_snap_grid');
+    if (savedSg === '0' || savedSg === '1') phProteusSnapGrid = savedSg === '1';
+  }
+} catch (_) {}
 let _phProteusClkTimer = null;
 let _phProteusDrag = null;
+let _phProteusWireDrag = null;
 let _phProteusPan = null;
 let _phProteusMarquee = null;
 let _phProteusSpaceDown = false;
+let _phPrShiftDown = false;
+let _phPrLastPointerWorld = null;
 let _phProteusClipboard = null;
 let _phProteusKeyBound = false;
 let _phPrPinch = null;
@@ -2367,6 +2414,7 @@ function phProteusCancelActiveGesture() {
     try { fn(); } catch (_) {}
   }
   _phProteusDrag = null;
+  _phProteusWireDrag = null;
   _phProteusPan = null;
   _phProteusMarquee = null;
 }
@@ -3061,6 +3109,18 @@ function phProteusToggleWireStyle(style) {
   phProteusRefreshLive(true, true);
 }
 
+function phProteusToggleGridSnap(enabled) {
+  phProteusSnapGrid = (typeof enabled === 'boolean') ? enabled : !phProteusSnapGrid;
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem('ee_ph_proteus_snap_grid', phProteusSnapGrid ? '1' : '0');
+  } catch (_) {}
+  const c = phProteusGetCircuit();
+  phProteusRefreshLive(true, true);
+  if (c && c.selectedPin && _phPrLastPointerWorld) {
+    phProteusUpdatePreviewWireAt(c, _phPrLastPointerWorld, phProteusIsFreeMode(_phPrShiftDown));
+  }
+}
+
 function phProteusSelectInRect(c, x1, y1, x2, y2, additive) {
   const rx1 = Math.min(x1, x2), ry1 = Math.min(y1, y2);
   const rx2 = Math.max(x1, x2), ry2 = Math.max(y1, y2);
@@ -3110,6 +3170,17 @@ function phProteusBindKeyboardOnce() {
     const key = e.key;
     const low = key.toLowerCase();
 
+    if (e.key === 'Shift') {
+      _phPrShiftDown = true;
+      if (c.selectedPin && _phPrLastPointerWorld) {
+        phProteusUpdatePreviewWireAt(c, _phPrLastPointerWorld, phProteusIsFreeMode(true));
+      }
+      if (_phProteusDrag && _phProteusDrag.moved && _phProteusDrag.applyAt && _phProteusDrag.lastCurPt) {
+        _phProteusDrag.applyAt(_phProteusDrag.lastCurPt, true);
+      }
+      return;
+    }
+
     if (e.code === 'Space' || key === ' ') {
       if (activeTag === 'BUTTON' && document.activeElement && typeof document.activeElement.blur === 'function') {
         document.activeElement.blur();
@@ -3127,7 +3198,7 @@ function phProteusBindKeyboardOnce() {
       if (sel.length > 0) phProteusDeleteSelectedNodes();
       else if (c.selectedWireId) phProteusDeleteWire(null, c.selectedWireId);
     } else if (key === 'Escape') {
-      if (_phProteusDrag || _phProteusPan || _phProteusMarquee) {
+      if (_phProteusDrag || _phProteusWireDrag || _phProteusPan || _phProteusMarquee) {
         phProteusCancelActiveGesture();
         phProteusRefreshLive(true);
       } else if (c.selectedPin || c.selectedWireId || sel.length > 0) {
@@ -3161,7 +3232,8 @@ function phProteusBindKeyboardOnce() {
       phProteusPasteClipboard();
     } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key) && sel.length > 0) {
       e.preventDefault();
-      const step = e.shiftKey ? 5 : PH_PR_GRID;
+      const freeNudge = phProteusIsFreeMode(e.shiftKey);
+      const step = freeNudge ? 5 : PH_PR_GRID;
       const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
       const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
       phProteusPushUndo(c);
@@ -3169,7 +3241,7 @@ function phProteusBindKeyboardOnce() {
         const nd = c.nodes.find(n => n.id === id);
         if (nd) {
           nd.x += dx; nd.y += dy;
-          if (!e.shiftKey) phProteusSnapNodePos(nd, false);
+          if (!freeNudge) phProteusSnapNodePos(nd, false);
         }
       });
       phProteusScheduleDraftSave(null, c);
@@ -3189,9 +3261,24 @@ function phProteusBindKeyboardOnce() {
       phProteusSetToolMode('pan');
     } else if (!e.ctrlKey && !e.metaKey && low === 'r') {
       phProteusToggleWireStyle();
+    } else if (!e.ctrlKey && !e.metaKey && low === 'g') {
+      phProteusToggleGridSnap();
     }
   });
   document.addEventListener('keyup', (e) => {
+    if (e.key === 'Shift') {
+      _phPrShiftDown = false;
+      if (document.getElementById('phProteusSvg')) {
+        const c = phProteusGetCircuit();
+        if (c.selectedPin && _phPrLastPointerWorld) {
+          phProteusUpdatePreviewWireAt(c, _phPrLastPointerWorld, phProteusIsFreeMode(false));
+        }
+        if (_phProteusDrag && _phProteusDrag.moved && _phProteusDrag.applyAt && _phProteusDrag.lastCurPt) {
+          _phProteusDrag.applyAt(_phProteusDrag.lastCurPt, false);
+        }
+      }
+      return;
+    }
     if (e.code === 'Space' || e.key === ' ') {
       _phProteusSpaceDown = false;
       const svg = document.getElementById('phProteusSvg');
@@ -3211,6 +3298,7 @@ function phProteusBindKeyboardOnce() {
     window.addEventListener('pagehide', phProteusFlushDraftSave);
     window.addEventListener('blur', () => {
       _phProteusSpaceDown = false;
+      _phPrShiftDown = false;
       phProteusCancelActiveGesture();
       _phPrPointers.clear();
       _phPrPinch = null;
@@ -3818,8 +3906,9 @@ function phProteusUpdatePreviewWireAt(c, pt, freeMode) {
     prevWire.setAttribute('visibility', 'hidden');
     return;
   }
+  const isFree = (typeof freeMode === 'boolean') ? freeMode : phProteusIsFreeMode(_phPrShiftDown);
   const p1 = phProteusPinCoords(srcNode, c.selectedPin.pinId);
-  const target = phProteusSnapWireTarget(c, pt, !!freeMode);
+  const target = phProteusSnapWireTarget(c, pt, isFree);
   if (phProteusWireStyle === 'ortho') {
     if (!target.free || Math.abs(target.x - p1.x) < 0.5 || Math.abs(target.y - p1.y) < 0.5) {
       prevWire.setAttribute('d', `M ${p1.x} ${p1.y} L ${target.x} ${target.y}`);
@@ -3875,7 +3964,7 @@ function phProteusStepBackWireHold(ev) {
     phProteusRefreshLive(false);
     if (c.selectedPin && ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
       const svg = phProteusGetLiveSvg(null);
-      if (svg) phProteusUpdatePreviewWireAt(c, phProteusClientToWorld(svg, c, ev.clientX, ev.clientY), !!ev.shiftKey);
+      if (svg) phProteusUpdatePreviewWireAt(c, phProteusClientToWorld(svg, c, ev.clientX, ev.clientY), phProteusIsFreeMode(ev.shiftKey));
     }
     return true;
   }
@@ -3894,8 +3983,9 @@ function phProteusAddBendPoint(wx, wy, freeMode) {
     phProteusRefreshLive(true);
     return null;
   }
+  const isFree = (typeof freeMode === 'boolean') ? freeMode : phProteusIsFreeMode(false);
   const p1 = phProteusPinCoords(srcNode, c.selectedPin.pinId);
-  const target = phProteusSnapWireTarget(c, { x: wx, y: wy }, !!freeMode);
+  const target = phProteusSnapWireTarget(c, { x: wx, y: wy }, isFree);
   const cx = target.x;
   const cy = target.y;
   if (Math.hypot(cx - p1.x, cy - p1.y) < 4) return null;
@@ -3925,8 +4015,79 @@ function phProteusAddBendPoint(wx, wy, freeMode) {
   c.presetKey = 'custom';
   phProteusScheduleDraftSave(null, c);
   phProteusRefreshLive(false);
-  phProteusUpdatePreviewWireAt(c, { x: cx, y: cy }, !!freeMode);
+  phProteusUpdatePreviewWireAt(c, { x: cx, y: cy }, isFree);
   return jNode;
+}
+
+function phProteusProjectPointOnWire(c, w, wIdx, rawPt, freeMode) {
+  if (!c || !w || !rawPt) return null;
+  const n1 = c.nodes.find(n => n.id === w.from.nodeId);
+  const n2 = c.nodes.find(n => n.id === w.to.nodeId);
+  if (!n1 || !n2) return null;
+  const p1 = phProteusPinCoords(n1, w.from.pinId);
+  const p2 = phProteusPinCoords(n2, w.to.pinId);
+  let rawPts;
+  if (phProteusWireStyle === 'ortho') {
+    rawPts = phProteusWirePoints(n1, w.from.pinId, n2, w.to.pinId, wIdx) || [[p1.x, p1.y], [p2.x, p2.y]];
+  } else if (n1.type === 'JUNCTION' && n2.type === 'JUNCTION') {
+    rawPts = [[p1.x, p1.y], [p2.x, p2.y]];
+  } else {
+    const mx = Math.round((p1.x + p2.x) / 2);
+    rawPts = [];
+    const steps = 16;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const mt = 1 - t;
+      const bx = mt * mt * mt * p1.x + 3 * mt * mt * t * mx + 3 * mt * t * t * mx + t * t * t * p2.x;
+      const by = mt * mt * mt * p1.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p2.y;
+      rawPts.push([bx, by]);
+    }
+  }
+  const pts = [];
+  rawPts.forEach(pt => {
+    const prev = pts[pts.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 0.5) pts.push([pt[0], pt[1]]);
+  });
+  if (pts.length < 2) return null;
+
+  let bestDist = Infinity, bestX = pts[0][0], bestY = pts[0][1], bestSegIdx = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const ax = pts[i][0], ay = pts[i][1], bx = pts[i + 1][0], by = pts[i + 1][1];
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0.01 ? Math.max(0, Math.min(1, ((rawPt.x - ax) * dx + (rawPt.y - ay) * dy) / len2)) : 0;
+    const px = ax + dx * t, py = ay + dy * t;
+    const d = Math.hypot(rawPt.x - px, rawPt.y - py);
+    if (d < bestDist) {
+      bestDist = d;
+      bestX = px;
+      bestY = py;
+      bestSegIdx = i;
+    }
+  }
+  const segA = pts[bestSegIdx];
+  const segB = pts[bestSegIdx + 1];
+  const isHorizontal = phProteusWireStyle === 'ortho' && Math.abs(segA[1] - segB[1]) < 1 && Math.abs(segA[0] - segB[0]) >= 1;
+  const isVertical = phProteusWireStyle === 'ortho' && Math.abs(segA[0] - segB[0]) < 1 && Math.abs(segA[1] - segB[1]) >= 1;
+  let sx, sy;
+  if (freeMode) {
+    sx = Math.round(bestX);
+    sy = Math.round(bestY);
+  } else if (isHorizontal) {
+    const lo = Math.min(segA[0], segB[0]), hi = Math.max(segA[0], segB[0]);
+    sx = Math.round(bestX / PH_PR_GRID) * PH_PR_GRID;
+    if (hi - lo >= PH_PR_GRID) sx = Math.max(Math.ceil(lo / PH_PR_GRID) * PH_PR_GRID, Math.min(Math.floor(hi / PH_PR_GRID) * PH_PR_GRID, sx));
+    sy = Math.round(segA[1]);
+  } else if (isVertical) {
+    const lo = Math.min(segA[1], segB[1]), hi = Math.max(segA[1], segB[1]);
+    sx = Math.round(segA[0]);
+    sy = Math.round(bestY / PH_PR_GRID) * PH_PR_GRID;
+    if (hi - lo >= PH_PR_GRID) sy = Math.max(Math.ceil(lo / PH_PR_GRID) * PH_PR_GRID, Math.min(Math.floor(hi / PH_PR_GRID) * PH_PR_GRID, sy));
+  } else {
+    sx = Math.round(bestX / PH_PR_GRID) * PH_PR_GRID;
+    sy = Math.round(bestY / PH_PR_GRID) * PH_PR_GRID;
+  }
+  return { x: sx, y: sy, rawX: bestX, rawY: bestY, dist: bestDist, segIndex: bestSegIdx, segA, segB, isHorizontal, isVertical, pts };
 }
 
 function phProteusTapWireAtEvent(ev, wireId) {
@@ -3946,33 +4107,20 @@ function phProteusTapWireAtEvent(ev, wireId) {
   const n2 = c.nodes.find(n => n.id === w.to.nodeId);
   if (!n1 || !n2) return null;
 
-  let wx, wy;
+  const isFree = phProteusIsFreeMode(ev && ev.shiftKey);
+  let cx, cy;
   const svg = phProteusGetLiveSvg(null);
   if (svg && ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
     const pt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
-    const pts = phProteusWirePoints(n1, w.from.pinId, n2, w.to.pinId, wIdx) || (() => {
-      const p1 = phProteusPinCoords(n1, w.from.pinId);
-      const p2 = phProteusPinCoords(n2, w.to.pinId);
-      return [[p1.x, p1.y], [p2.x, p2.y]];
-    })();
-    let bestDist = Infinity, bestX = pt.x, bestY = pt.y;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const ax = pts[i][0], ay = pts[i][1], bx = pts[i + 1][0], by = pts[i + 1][1];
-      const dx = bx - ax, dy = by - ay;
-      const len2 = dx * dx + dy * dy;
-      const t = len2 > 0.01 ? Math.max(0, Math.min(1, ((pt.x - ax) * dx + (pt.y - ay) * dy) / len2)) : 0;
-      const px = ax + dx * t, py = ay + dy * t;
-      const d = Math.hypot(pt.x - px, pt.y - py);
-      if (d < bestDist) { bestDist = d; bestX = px; bestY = py; }
-    }
-    wx = bestX; wy = bestY;
+    const hit = phProteusProjectPointOnWire(c, w, wIdx, pt, isFree);
+    cx = hit ? hit.x : Math.round(pt.x);
+    cy = hit ? hit.y : Math.round(pt.y);
   } else {
     const mid = phProteusWireMidpoint(n1, w.from.pinId, n2, w.to.pinId, wIdx);
-    wx = mid.x; wy = mid.y;
+    const snapGrid = isFree ? 1 : PH_PR_GRID;
+    cx = Math.round(mid.x / snapGrid) * snapGrid;
+    cy = Math.round(mid.y / snapGrid) * snapGrid;
   }
-  const snapGrid = (ev && ev.shiftKey) ? 1 : PH_PR_GRID;
-  const cx = Math.round(wx / snapGrid) * snapGrid;
-  const cy = Math.round(wy / snapGrid) * snapGrid;
 
   // Snap to endpoint junction if click is right next to it
   for (const endNode of [n1, n2]) {
@@ -4001,13 +4149,14 @@ function phProteusTapWireAtEvent(ev, wireId) {
   _phPrWireTrail = [];
   _phPrWireUndoPushed = false;
   c.selectedWireId = null;
+  c._wireClickPt = null;
   c.presetKey = 'custom';
   phProteusScheduleDraftSave(null, c);
   phProteusRefreshLive(false);
   return jNode;
 }
 
-function phProteusSplitWireWithBend(ev, wireId, wx, wy, startDragNow) {
+function phProteusSplitWireWithBend(ev, wireId, wx, wy, startDragNow, freeMode) {
   if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
   phProteusBlurActiveInput();
@@ -4018,13 +4167,32 @@ function phProteusSplitWireWithBend(ev, wireId, wx, wy, startDragNow) {
   const n1 = c.nodes.find(n => n.id === w.from.nodeId);
   const n2 = c.nodes.find(n => n.id === w.to.nodeId);
   if (!n1 || !n2) return null;
+  const isFree = (typeof freeMode === 'boolean') ? freeMode : phProteusIsFreeMode(ev && ev.shiftKey);
   let bx = wx, by = wy;
+  let alreadyProjected = false;
   if (!Number.isFinite(bx) || !Number.isFinite(by)) {
-    const mid = phProteusWireMidpoint(n1, w.from.pinId, n2, w.to.pinId, wIdx);
-    bx = mid.x; by = mid.y;
+    if (c._wireClickPt && c._wireClickPt.wireId === w.id && Number.isFinite(c._wireClickPt.x) && Number.isFinite(c._wireClickPt.y)) {
+      bx = c._wireClickPt.x;
+      by = c._wireClickPt.y;
+      alreadyProjected = true;
+    } else {
+      const svg = phProteusGetLiveSvg(null);
+      if (svg && ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+        const hit = phProteusProjectPointOnWire(c, w, wIdx, phProteusClientToWorld(svg, c, ev.clientX, ev.clientY), isFree);
+        if (hit) { bx = hit.x; by = hit.y; alreadyProjected = true; }
+      }
+      if (!Number.isFinite(bx) || !Number.isFinite(by)) {
+        const mid = phProteusWireMidpoint(n1, w.from.pinId, n2, w.to.pinId, wIdx);
+        bx = mid.x; by = mid.y;
+      }
+    }
   }
-  const cx = Math.round(bx / PH_PR_GRID) * PH_PR_GRID;
-  const cy = Math.round(by / PH_PR_GRID) * PH_PR_GRID;
+  if (!alreadyProjected) {
+    const projected = phProteusProjectPointOnWire(c, w, wIdx, { x: bx, y: by }, isFree);
+    if (projected) { bx = projected.x; by = projected.y; }
+  }
+  const cx = Math.round(bx);
+  const cy = Math.round(by);
   phProteusPushUndo(c);
   const jNode = { id: phProteusNextId('j_'), type: 'JUNCTION', x: cx - 8, y: cy - 8, state: {} };
   c.nodes.push(jNode);
@@ -4033,6 +4201,7 @@ function phProteusSplitWireWithBend(ev, wireId, wx, wy, startDragNow) {
     { id: phProteusNextId('w_'), from: { nodeId: jNode.id, pinId: 'J' }, to: { ...w.to } }
   );
   c.selectedWireId = null;
+  c._wireClickPt = null;
   c.selectedPin = null;
   phProteusSetSelection(c, [jNode.id]);
   c.presetKey = 'custom';
@@ -4051,6 +4220,11 @@ function phProteusBypassJunction(ev, nodeId) {
   if (!jNode) return;
   const inc = c.wires.filter(w => w.from.nodeId === nodeId || w.to.nodeId === nodeId);
   if (inc.length !== 2) return;
+  if (c.selectedPin && c.selectedPin.nodeId === nodeId) {
+    _phPrWireTrail = [];
+    _phPrWireUndoPushed = false;
+    c.selectedPin = null;
+  }
   const endOf = (w) => (w.from.nodeId === nodeId ? { ...w.to } : { ...w.from });
   const a = endOf(inc[0]), b = endOf(inc[1]);
   phProteusPushUndo(c);
@@ -4069,6 +4243,96 @@ function phProteusBypassJunction(ev, nodeId) {
   phProteusRefreshLive(false);
 }
 
+function phProteusMergeCollinearJunctions(c, candidateIds) {
+  if (!c || !Array.isArray(c.nodes) || !Array.isArray(c.wires)) return 0;
+  const candSet = candidateIds ? new Set(candidateIds) : null;
+  let mergedTotal = 0;
+  for (let pass = 0; pass < 64; pass++) {
+    let mergedThisPass = false;
+    for (let i = 0; i < c.nodes.length; i++) {
+      const j = c.nodes[i];
+      if (!j || j.type !== 'JUNCTION') continue;
+      if (candSet && !candSet.has(j.id)) continue;
+      if (c.selectedPin && c.selectedPin.nodeId === j.id) continue;
+      const inc = c.wires.filter(w => w.from.nodeId === j.id || w.to.nodeId === j.id);
+      if (inc.length !== 2) continue;
+      const endOf = (w) => (w.from.nodeId === j.id ? { ...w.to } : { ...w.from });
+      const a = endOf(inc[0]), b = endOf(inc[1]);
+      if (a.nodeId === j.id || b.nodeId === j.id) continue;
+      if (a.nodeId === b.nodeId && a.pinId === b.pinId) continue;
+      const nA = c.nodes.find(n => n.id === a.nodeId);
+      const nB = c.nodes.find(n => n.id === b.nodeId);
+      if (!nA || !nB) continue;
+
+      const pA = phProteusPinCoords(nA, a.pinId);
+      const pJ = { x: j.x + 8, y: j.y + 8 };
+      const pB = phProteusPinCoords(nB, b.pinId);
+      const onH = Math.abs(pA.y - pJ.y) < 1 && Math.abs(pJ.y - pB.y) < 1 && pJ.x >= Math.min(pA.x, pB.x) - 1 && pJ.x <= Math.max(pA.x, pB.x) + 1;
+      const onV = Math.abs(pA.x - pJ.x) < 1 && Math.abs(pJ.x - pB.x) < 1 && pJ.y >= Math.min(pA.y, pB.y) - 1 && pJ.y <= Math.max(pA.y, pB.y) + 1;
+      const nearEnd = Math.hypot(pJ.x - pA.x, pJ.y - pA.y) < 2 || Math.hypot(pJ.x - pB.x, pJ.y - pB.y) < 2;
+      if (!onH && !onV && !nearEnd) continue;
+
+      if (phProteusWireStyle === 'ortho' && !nearEnd) {
+        const directPts = phProteusWirePoints(nA, a.pinId, nB, b.pinId, 0);
+        if (!directPts || directPts.length < 2) continue;
+        const straightH = onH && directPts.every(p => Math.abs(p[1] - pA.y) < 1);
+        const straightV = onV && directPts.every(p => Math.abs(p[0] - pA.x) < 1);
+        if (!straightH && !straightV) continue;
+      }
+
+      c.wires = c.wires.filter(w => w.from.nodeId !== j.id && w.to.nodeId !== j.id);
+      c.nodes = c.nodes.filter(n => n.id !== j.id);
+      const dup = c.wires.some(w =>
+        (w.from.nodeId === a.nodeId && w.from.pinId === a.pinId && w.to.nodeId === b.nodeId && w.to.pinId === b.pinId) ||
+        (w.to.nodeId === a.nodeId && w.to.pinId === a.pinId && w.from.nodeId === b.nodeId && w.from.pinId === b.pinId)
+      );
+      if (!dup) c.wires.push({ id: phProteusNextId('w_'), from: a, to: b });
+      if (candSet) {
+        if (nA.type === 'JUNCTION') candSet.add(nA.id);
+        if (nB.type === 'JUNCTION') candSet.add(nB.id);
+      }
+      phProteusSetSelection(c, phProteusGetSelectedIds(c).filter(id => id !== j.id));
+      mergedTotal++;
+      mergedThisPass = true;
+      break;
+    }
+    if (!mergedThisPass) break;
+  }
+  return mergedTotal;
+}
+
+function phProteusFindNearestPin(c, pt, maxDist = 16, excludeNodeId = null) {
+  if (!c || !pt) return null;
+  let best = null;
+  c.nodes.forEach(n => {
+    if (!n || n.id === excludeNodeId) return;
+    const m = PH_PROTEUS_MODELS[n.type];
+    if (!m || !Array.isArray(m.pins)) return;
+    m.pins.forEach(p => {
+      const coords = phProteusPinCoords(n, p.id);
+      const dist = Math.hypot(coords.x - pt.x, coords.y - pt.y);
+      if (dist <= maxDist && (!best || dist < best.dist)) {
+        best = { nodeId: n.id, pinId: p.id, dist };
+      }
+    });
+  });
+  return best;
+}
+
+function phProteusFindNearestWire(c, pt, maxDist = 10, excludeNodeId = null) {
+  if (!c || !pt) return null;
+  let best = null;
+  c.wires.forEach((w, wIdx) => {
+    if (!w) return;
+    if (excludeNodeId && (w.from.nodeId === excludeNodeId || w.to.nodeId === excludeNodeId)) return;
+    const hit = phProteusProjectPointOnWire(c, w, wIdx, pt, false);
+    if (hit && hit.dist <= maxDist && (!best || hit.dist < best.hit.dist)) {
+      best = { wire: w, wIdx, hit };
+    }
+  });
+  return best;
+}
+
 function phProteusStartWireFromJunction(ev, nodeId) {
   if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   const c = phProteusGetCircuit();
@@ -4076,8 +4340,79 @@ function phProteusStartWireFromJunction(ev, nodeId) {
   _phPrWireTrail = [];
   _phPrWireUndoPushed = false;
   c.selectedWireId = null;
+  c._wireClickPt = null;
   c.selectedPin = { nodeId, pinId: 'J' };
+  _phPrLastBendTs = Date.now();
   phProteusRefreshLive(true);
+}
+
+function phProteusPullWireFromJunction(ev, nodeId) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+  phProteusBlurActiveInput();
+  const c = phProteusGetCircuit();
+  const jNode = c.nodes.find(n => n.id === nodeId && n.type === 'JUNCTION');
+  if (!jNode) return;
+  phProteusCancelActiveGesture();
+  phProteusStartWireFromJunction(null, nodeId);
+
+  const svg = phProteusGetLiveSvg(null);
+  if (!svg || !ev || typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return;
+
+  const startPt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  _phPrLastPointerWorld = startPt;
+  phProteusUpdatePreviewWireAt(c, startPt, phProteusIsFreeMode(ev.shiftKey));
+  const jCenter = { x: jNode.x + 8, y: jNode.y + 8 };
+  const ptrId = ev.pointerId;
+  let pulled = false;
+
+  const onMove = (me) => {
+    if (ptrId !== undefined && me && me.pointerId !== undefined && me.pointerId !== ptrId) return;
+    const liveSvg = phProteusGetLiveSvg(null);
+    if (!liveSvg || !c.selectedPin || c.selectedPin.nodeId !== nodeId) return;
+    const curPt = phProteusClientToWorld(liveSvg, c, me.clientX, me.clientY);
+    _phPrLastPointerWorld = curPt;
+    if (Math.hypot(curPt.x - jCenter.x, curPt.y - jCenter.y) > 16) pulled = true;
+    phProteusUpdatePreviewWireAt(c, curPt, phProteusIsFreeMode(me.shiftKey));
+  };
+
+  const cleanup = () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+    }
+    if (_phPrCancelGesture === cleanup) _phPrCancelGesture = null;
+  };
+
+  const onUp = (ue) => {
+    if (ptrId !== undefined && ue && ue.pointerId !== undefined && ue.pointerId !== ptrId) return;
+    cleanup();
+    if (!pulled || !c.selectedPin || c.selectedPin.nodeId !== nodeId) return;
+    const liveSvg = phProteusGetLiveSvg(null);
+    const curPt = (liveSvg && ue && typeof ue.clientX === 'number' && typeof ue.clientY === 'number')
+      ? phProteusClientToWorld(liveSvg, c, ue.clientX, ue.clientY)
+      : _phPrLastPointerWorld;
+    if (!curPt) return;
+    const nearPin = phProteusFindNearestPin(c, curPt, 16, nodeId);
+    if (nearPin) {
+      phProteusPinClick(null, nearPin.nodeId, nearPin.pinId);
+      return;
+    }
+    const nearWire = phProteusFindNearestWire(c, curPt, 10, nodeId);
+    if (nearWire) {
+      phProteusTapWireAtEvent(ue, nearWire.wire.id);
+      return;
+    }
+    phProteusAddBendPoint(curPt.x, curPt.y, phProteusIsFreeMode(ue && ue.shiftKey));
+  };
+
+  _phPrCancelGesture = cleanup;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  }
 }
 
 function phProteusPinClick(ev, nodeId, pinId) {
@@ -4085,6 +4420,7 @@ function phProteusPinClick(ev, nodeId, pinId) {
   phProteusBlurActiveInput();
   const c = phProteusGetCircuit();
   c.selectedWireId = null;
+  c._wireClickPt = null;
   if (c.selectedPin && !c.nodes.some(n => n.id === c.selectedPin.nodeId)) {
     _phPrWireTrail = [];
     _phPrWireUndoPushed = false;
@@ -4096,7 +4432,8 @@ function phProteusPinClick(ev, nodeId, pinId) {
     _phPrWireUndoPushed = false;
     c.selectedPin = { nodeId, pinId };
   } else if (c.selectedPin.nodeId === nodeId && c.selectedPin.pinId === pinId) {
-    if (_phPrWireTrail.length > 0 && (Date.now() - _phPrLastBendTs) < 350) return;
+    const sameNode = c.nodes.find(n => n.id === nodeId);
+    if ((_phPrWireTrail.length > 0 || (sameNode && sameNode.type === 'JUNCTION')) && (Date.now() - _phPrLastBendTs) < 350) return;
     phProteusCancelWireHold();
     return;
   } else {
@@ -4120,7 +4457,7 @@ function phProteusPinClick(ev, nodeId, pinId) {
   phProteusRefreshLive(!circuitChanged);
 }
 
-function phProteusWireClick(ev, wireId) {
+function phProteusWireClick(ev, wireId, hitOpt) {
   if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   phProteusBlurActiveInput();
   const c = phProteusGetCircuit();
@@ -4133,13 +4470,33 @@ function phProteusWireClick(ev, wireId) {
   const isDouble = (ev && Number(ev.detail) >= 2) || (_phPrLastWireClick.id === wireId && (now - _phPrLastWireClick.ts) < 380);
   if (isDouble) {
     _phPrLastWireClick = { id: null, ts: 0 };
+    c._wireClickPt = null;
     phProteusDeleteWire(ev, wireId);
     return;
   }
   _phPrLastWireClick = { id: wireId, ts: now };
   c.selectedPin = null;
   phProteusSetSelection(c, []);
-  c.selectedWireId = c.selectedWireId === wireId ? null : wireId;
+  let clickPt = hitOpt || null;
+  if (!clickPt && ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+    const svg = phProteusGetLiveSvg(null);
+    const wIdx = c.wires.findIndex(w => w.id === wireId);
+    if (svg && wIdx >= 0) {
+      clickPt = phProteusProjectPointOnWire(c, c.wires[wIdx], wIdx, phProteusClientToWorld(svg, c, ev.clientX, ev.clientY), phProteusIsFreeMode(ev.shiftKey));
+    }
+  }
+  if (c.selectedWireId === wireId) {
+    if (clickPt && c._wireClickPt && c._wireClickPt.wireId === wireId && Math.hypot(clickPt.x - c._wireClickPt.x, clickPt.y - c._wireClickPt.y) > 14) {
+      c.selectedWireId = wireId;
+      c._wireClickPt = { wireId, x: clickPt.x, y: clickPt.y };
+    } else {
+      c.selectedWireId = null;
+      c._wireClickPt = null;
+    }
+  } else {
+    c.selectedWireId = wireId;
+    c._wireClickPt = clickPt ? { wireId, x: clickPt.x, y: clickPt.y } : null;
+  }
   phProteusRefreshLive(true);
 }
 
@@ -4466,7 +4823,7 @@ function phProteusToolbarAction(action) {
       _phProteusClkTimer = setInterval(() => {
         const cur = phProteusGetCircuit();
         if (!cur.autoClk) { phProteusStopAutoClock(); return; }
-        if (_phProteusDrag || _phProteusPan || _phProteusMarquee) return;
+        if (_phProteusDrag || _phProteusWireDrag || _phProteusPan || _phProteusMarquee) return;
         phProteusSolveCircuit(cur, true);
         phProteusRefreshLive(true, true);
       }, 650);
@@ -4484,8 +4841,12 @@ function phProteusToolbarAction(action) {
     return;
   } else if (action === 'selectAll') {
     c.selectedWireId = null;
+    c._wireClickPt = null;
     phProteusSetSelection(c, c.nodes.map(n => n.id));
     phProteusRefreshLive(true);
+    return;
+  } else if (action === 'snapGrid') {
+    phProteusSnapAllToGrid();
     return;
   } else if (action === 'undo' && c.undoStack && c.undoStack.length > 0) {
     try {
@@ -4670,16 +5031,18 @@ function phProteusToolbarAction(action) {
 function phProteusCanvasPointerMove(ev) {
   const c = phProteusGetCircuit();
   const prevWire = document.getElementById('phPrPreviewWire');
+  const svg = phProteusGetLiveSvg(null);
+  if (!svg || !ev || typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return;
+  const pt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  _phPrLastPointerWorld = pt;
   if (!c.selectedPin) {
     if (prevWire && prevWire.getAttribute('visibility') !== 'hidden') {
       prevWire.setAttribute('visibility', 'hidden');
     }
     return;
   }
-  const svg = phProteusGetLiveSvg(null);
-  if (!svg || !prevWire) return;
-  const pt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
-  phProteusUpdatePreviewWireAt(c, pt, !!ev.shiftKey);
+  if (!prevWire) return;
+  phProteusUpdatePreviewWireAt(c, pt, phProteusIsFreeMode(ev.shiftKey));
 }
 
 function phProteusStartPan(ev) {
@@ -4759,8 +5122,9 @@ function phProteusCanvasPointerDown(ev) {
   phProteusCancelActiveGesture();
   const c = phProteusGetCircuit();
   const startPt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  _phPrLastPointerWorld = startPt;
   if (c.selectedPin) {
-    phProteusAddBendPoint(startPt.x, startPt.y, !!ev.shiftKey);
+    phProteusAddBendPoint(startPt.x, startPt.y, phProteusIsFreeMode(ev.shiftKey));
     return;
   }
   const additive = !!ev.shiftKey;
@@ -4841,6 +5205,309 @@ function phProteusCanvasPointerDown(ev) {
   }
 }
 
+// Direct Wire-Segment Dragging, Alt+Click Arbitrary Bend Insertion & Click Handling
+function phProteusWirePointerDown(ev, wireId) {
+  if (!ev) return;
+  if (ev.button === 1 || ev.button === 2 || _phProteusSpaceDown || phProteusToolMode === 'pan') {
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    phProteusStartPan(ev);
+    return;
+  }
+  if (ev.button !== 0) return;
+  phProteusBlurActiveInput();
+  if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  if (typeof ev.preventDefault === 'function') ev.preventDefault();
+
+  const c = phProteusGetCircuit();
+  const wIdx = c.wires.findIndex(w => w.id === wireId);
+  if (wIdx < 0) return;
+  const w = c.wires[wIdx];
+
+  if (c.selectedPin) {
+    phProteusTapWireAtEvent(ev, wireId);
+    return;
+  }
+
+  const svg = phProteusGetLiveSvg(null);
+  if (!svg || typeof svg.getBoundingClientRect !== 'function') {
+    phProteusWireClick(ev, wireId);
+    return;
+  }
+  phProteusCancelActiveGesture();
+
+  const startPt = (typeof ev.clientX === 'number' && typeof ev.clientY === 'number')
+    ? phProteusClientToWorld(svg, c, ev.clientX, ev.clientY)
+    : phProteusWireMidpoint(
+        c.nodes.find(n => n.id === w.from.nodeId),
+        w.from.pinId,
+        c.nodes.find(n => n.id === w.to.nodeId),
+        w.to.pinId,
+        wIdx
+      );
+  _phPrLastPointerWorld = startPt;
+  const isFreeStart = phProteusIsFreeMode(ev.shiftKey);
+  const hit = phProteusProjectPointOnWire(c, w, wIdx, startPt, isFreeStart);
+  if (!hit) {
+    phProteusWireClick(ev, wireId);
+    return;
+  }
+
+  if (ev.altKey) {
+    phProteusSplitWireWithBend(ev, wireId, hit.x, hit.y, true, isFreeStart);
+    return;
+  }
+
+  const ptrId = ev.pointerId;
+  try { if (typeof svg.setPointerCapture === 'function' && ptrId !== undefined) svg.setPointerCapture(ptrId); } catch (_) {}
+
+  const canSlideJunction = (node, axis) => {
+    if (!node || node.type !== 'JUNCTION') return false;
+    const inc = c.wires.filter(x => x.from.nodeId === node.id || x.to.nodeId === node.id);
+    if (inc.length !== 2) return false;
+    const otherW = inc.find(x => x.id !== wireId);
+    if (!otherW) return false;
+    const on1 = c.nodes.find(n => n.id === otherW.from.nodeId);
+    const on2 = c.nodes.find(n => n.id === otherW.to.nodeId);
+    if (!on1 || !on2) return false;
+    const pJ = { x: node.x + 8, y: node.y + 8 };
+    const otherIdx = c.wires.indexOf(otherW);
+    const pts = phProteusWirePoints(on1, otherW.from.pinId, on2, otherW.to.pinId, otherIdx);
+    let adj = null;
+    if (pts && pts.length >= 2) {
+      adj = otherW.to.nodeId === node.id ? pts[pts.length - 2] : pts[1];
+    } else {
+      const otherEnd = otherW.from.nodeId === node.id ? otherW.to : otherW.from;
+      const otherNode = c.nodes.find(n => n.id === otherEnd.nodeId);
+      if (otherNode) {
+        const pO = phProteusPinCoords(otherNode, otherEnd.pinId);
+        adj = [pO.x, pO.y];
+      }
+    }
+    if (!adj) return false;
+    return axis === 'x' ? Math.abs(adj[1] - pJ.y) < 1.5 : Math.abs(adj[0] - pJ.x) < 1.5;
+  };
+
+  const dragAxis = (phProteusWireStyle === 'ortho')
+    ? (hit.isHorizontal ? 'y' : (hit.isVertical ? 'x' : null))
+    : null;
+
+  _phProteusWireDrag = {
+    wireId,
+    startWx: startPt.x,
+    startWy: startPt.y,
+    dragAxis,
+    moved: false,
+    materialized: false,
+    moveIds: [],
+    origPos: {},
+    touchedJunctionIds: new Set(),
+    pointerId: ptrId
+  };
+
+  const materialize = (shiftKey) => {
+    const wd = _phProteusWireDrag;
+    if (!wd || wd.materialized) return;
+    wd.materialized = true;
+    phProteusPushUndo(c);
+    const curWIdx = c.wires.findIndex(x => x.id === wireId);
+    if (curWIdx < 0) return;
+    const curW = c.wires[curWIdx];
+    const n1 = c.nodes.find(n => n.id === curW.from.nodeId);
+    const n2 = c.nodes.find(n => n.id === curW.to.nodeId);
+    if (!n1 || !n2) return;
+
+    const freeNow = phProteusIsFreeMode(shiftKey);
+    const pts = hit.pts;
+    const si = hit.segIndex;
+    const A = pts[si];
+    const B = pts[si + 1];
+    const segLen = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    const dirX = segLen > 0.01 ? (B[0] - A[0]) / segLen : 0;
+    const dirY = segLen > 0.01 ? (B[1] - A[1]) / segLen : 0;
+
+    if (phProteusWireStyle === 'ortho' && wd.dragAxis) {
+      let startJ = null, endJ = null;
+      const newJs = [];
+
+      if (si === 0 && canSlideJunction(n1, wd.dragAxis)) {
+        startJ = n1;
+      } else if (si > 0) {
+        const jx = wd.dragAxis === 'y' && !freeNow ? Math.round(A[0] / PH_PR_GRID) * PH_PR_GRID : Math.round(A[0]);
+        const jy = wd.dragAxis === 'x' && !freeNow ? Math.round(A[1] / PH_PR_GRID) * PH_PR_GRID : Math.round(A[1]);
+        startJ = { id: phProteusNextId('j_'), type: 'JUNCTION', x: jx - 8, y: jy - 8, state: {} };
+        newJs.push(startJ);
+      } else if (segLen >= PH_PR_GRID * 2) {
+        const rawX = A[0] + dirX * PH_PR_GRID;
+        const rawY = A[1] + dirY * PH_PR_GRID;
+        const jx = wd.dragAxis === 'y' && !freeNow ? Math.round(rawX / PH_PR_GRID) * PH_PR_GRID : Math.round(rawX);
+        const jy = wd.dragAxis === 'x' && !freeNow ? Math.round(rawY / PH_PR_GRID) * PH_PR_GRID : Math.round(rawY);
+        startJ = { id: phProteusNextId('j_'), type: 'JUNCTION', x: jx - 8, y: jy - 8, state: {} };
+        newJs.push(startJ);
+      }
+
+      if (si + 1 === pts.length - 1 && canSlideJunction(n2, wd.dragAxis)) {
+        endJ = n2;
+      } else if (si + 1 < pts.length - 1) {
+        const jx = wd.dragAxis === 'y' && !freeNow ? Math.round(B[0] / PH_PR_GRID) * PH_PR_GRID : Math.round(B[0]);
+        const jy = wd.dragAxis === 'x' && !freeNow ? Math.round(B[1] / PH_PR_GRID) * PH_PR_GRID : Math.round(B[1]);
+        endJ = { id: phProteusNextId('j_'), type: 'JUNCTION', x: jx - 8, y: jy - 8, state: {} };
+        newJs.push(endJ);
+      } else if (segLen >= PH_PR_GRID * 2) {
+        const rawX = B[0] - dirX * PH_PR_GRID;
+        const rawY = B[1] - dirY * PH_PR_GRID;
+        const jx = wd.dragAxis === 'y' && !freeNow ? Math.round(rawX / PH_PR_GRID) * PH_PR_GRID : Math.round(rawX);
+        const jy = wd.dragAxis === 'x' && !freeNow ? Math.round(rawY / PH_PR_GRID) * PH_PR_GRID : Math.round(rawY);
+        endJ = { id: phProteusNextId('j_'), type: 'JUNCTION', x: jx - 8, y: jy - 8, state: {} };
+        newJs.push(endJ);
+      }
+
+      if (!startJ && !endJ) {
+        const mx = freeNow ? Math.round((A[0] + B[0]) / 2) : Math.round(((A[0] + B[0]) / 2) / PH_PR_GRID) * PH_PR_GRID;
+        const my = freeNow ? Math.round((A[1] + B[1]) / 2) : Math.round(((A[1] + B[1]) / 2) / PH_PR_GRID) * PH_PR_GRID;
+        startJ = { id: phProteusNextId('j_'), type: 'JUNCTION', x: mx - 8, y: my - 8, state: {} };
+        newJs.push(startJ);
+      } else if (startJ && endJ && startJ.id !== endJ.id && Math.hypot(startJ.x - endJ.x, startJ.y - endJ.y) < 4) {
+        const idxDrop = newJs.indexOf(endJ);
+        if (idxDrop >= 0) newJs.splice(idxDrop, 1);
+        endJ = null;
+      }
+
+      if (newJs.length > 0) {
+        newJs.forEach(j => c.nodes.push(j));
+        const chain = [];
+        let prevEnd = { ...curW.from };
+        newJs.forEach(j => {
+          const jEnd = { nodeId: j.id, pinId: 'J' };
+          chain.push({ id: phProteusNextId('w_'), from: prevEnd, to: jEnd });
+          prevEnd = { ...jEnd };
+        });
+        chain.push({ id: phProteusNextId('w_'), from: prevEnd, to: { ...curW.to } });
+        c.wires.splice(curWIdx, 1, ...chain);
+      }
+
+      [startJ, endJ].forEach(j => {
+        if (j && !wd.moveIds.includes(j.id)) {
+          wd.moveIds.push(j.id);
+          wd.origPos[j.id] = { x: j.x, y: j.y };
+          wd.touchedJunctionIds.add(j.id);
+        }
+      });
+    } else {
+      const jNew = { id: phProteusNextId('j_'), type: 'JUNCTION', x: hit.x - 8, y: hit.y - 8, state: {} };
+      c.nodes.push(jNew);
+      c.wires.splice(curWIdx, 1,
+        { id: phProteusNextId('w_'), from: { ...curW.from }, to: { nodeId: jNew.id, pinId: 'J' } },
+        { id: phProteusNextId('w_'), from: { nodeId: jNew.id, pinId: 'J' }, to: { ...curW.to } }
+      );
+      wd.dragAxis = null;
+      wd.moveIds = [jNew.id];
+      wd.origPos[jNew.id] = { x: jNew.x, y: jNew.y };
+      wd.touchedJunctionIds.add(jNew.id);
+    }
+    c.selectedWireId = null;
+    c._wireClickPt = null;
+    phProteusSetSelection(c, wd.moveIds.slice());
+  };
+
+  const onMove = (me) => {
+    const wd = _phProteusWireDrag;
+    if (!wd) return;
+    if (wd.pointerId !== undefined && me.pointerId !== undefined && me.pointerId !== wd.pointerId) return;
+    const liveSvg = phProteusGetLiveSvg(null);
+    if (!liveSvg) return;
+    const curPt = phProteusClientToWorld(liveSvg, c, me.clientX, me.clientY);
+    _phPrLastPointerWorld = curPt;
+    const dx = curPt.x - wd.startWx;
+    const dy = curPt.y - wd.startWy;
+    const crossed = wd.dragAxis === 'y'
+      ? Math.abs(dy) > 5
+      : wd.dragAxis === 'x'
+        ? Math.abs(dx) > 5
+        : Math.hypot(dx, dy) > 5;
+    if (crossed) wd.moved = true;
+    if (!wd.moved) return;
+    if (!wd.materialized) materialize(me.shiftKey);
+
+    const freeDrag = phProteusIsFreeMode(me.shiftKey);
+    let anyChanged = false;
+    wd.moveIds.forEach(id => {
+      const nd = c.nodes.find(x => x.id === id);
+      const op = wd.origPos[id];
+      if (!nd || !op) return;
+      let cx = op.x + 8;
+      let cy = op.y + 8;
+      if (wd.dragAxis === 'y') {
+        cy = freeDrag ? Math.round(op.y + 8 + dy) : Math.round((op.y + 8 + dy) / PH_PR_GRID) * PH_PR_GRID;
+      } else if (wd.dragAxis === 'x') {
+        cx = freeDrag ? Math.round(op.x + 8 + dx) : Math.round((op.x + 8 + dx) / PH_PR_GRID) * PH_PR_GRID;
+      } else {
+        cx = freeDrag ? Math.round(op.x + 8 + dx) : Math.round((op.x + 8 + dx) / PH_PR_GRID) * PH_PR_GRID;
+        cy = freeDrag ? Math.round(op.y + 8 + dy) : Math.round((op.y + 8 + dy) / PH_PR_GRID) * PH_PR_GRID;
+      }
+      const nx = cx - 8, ny = cy - 8;
+      if (nx !== nd.x || ny !== nd.y) {
+        nd.x = nx;
+        nd.y = ny;
+        anyChanged = true;
+      }
+    });
+    if (anyChanged || wd.moveIds.length) phProteusRefreshSvgOnly(true);
+  };
+
+  const cleanup = () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    }
+    const sEl = phProteusGetLiveSvg(null);
+    if (sEl) {
+      try { if (typeof sEl.releasePointerCapture === 'function' && ptrId !== undefined) sEl.releasePointerCapture(ptrId); } catch (_) {}
+    }
+    _phProteusWireDrag = null;
+    if (_phPrCancelGesture === cleanup) _phPrCancelGesture = null;
+  };
+
+  const onCancel = () => {
+    cleanup();
+    phProteusRefreshLive(true);
+  };
+
+  const onUp = (ue) => {
+    const wd = _phProteusWireDrag;
+    if (wd && wd.pointerId !== undefined && ue && ue.pointerId !== undefined && ue.pointerId !== wd.pointerId) return;
+    const wasMoved = !!(wd && wd.moved);
+    const touchedIds = wd ? new Set(wd.touchedJunctionIds) : new Set();
+    cleanup();
+    if (wasMoved) {
+      c.wires.forEach(xw => {
+        if (touchedIds.has(xw.from.nodeId) || touchedIds.has(xw.to.nodeId)) {
+          const nA = c.nodes.find(n => n.id === xw.from.nodeId);
+          const nB = c.nodes.find(n => n.id === xw.to.nodeId);
+          if (nA && nA.type === 'JUNCTION') touchedIds.add(nA.id);
+          if (nB && nB.type === 'JUNCTION') touchedIds.add(nB.id);
+        }
+      });
+      phProteusMergeCollinearJunctions(c, touchedIds);
+      c.selectedWireId = null;
+      c._wireClickPt = null;
+      c.presetKey = 'custom';
+      phProteusScheduleDraftSave(null, c);
+      phProteusRefreshLive(false);
+      return;
+    }
+    phProteusWireClick(ev, wireId, hit);
+  };
+
+  _phPrCancelGesture = cleanup;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+}
+
 // Smooth Single or Multi-Node SVG Dragging (in world coordinates, persistent SVG!)
 function phProteusStartDrag(ev, nodeId) {
   if (!ev) return;
@@ -4866,8 +5533,14 @@ function phProteusStartDrag(ev, nodeId) {
     phProteusPinClick(ev, nodeId, 'J');
     return;
   }
+  // Alt+Drag on a JUNCTION directly pulls a branch wire out of it!
+  if (node.type === 'JUNCTION' && !c.selectedPin && ev.altKey) {
+    phProteusPullWireFromJunction(ev, nodeId);
+    return;
+  }
 
   c.selectedWireId = null;
+  c._wireClickPt = null;
   let curSel = phProteusGetSelectedIds(c);
   let shiftToggleId = null;
   if (ev.shiftKey) {
@@ -4884,6 +5557,7 @@ function phProteusStartDrag(ev, nodeId) {
   }
 
   const startPt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  _phPrLastPointerWorld = startPt;
   const origPos = {};
   curSel.forEach(id => {
     const nd = c.nodes.find(x => x.id === id);
@@ -4893,14 +5567,56 @@ function phProteusStartDrag(ev, nodeId) {
   const ptrId = ev.pointerId;
   try { if (typeof svg.setPointerCapture === 'function' && ptrId !== undefined) svg.setPointerCapture(ptrId); } catch (_) {}
 
+  const applyAt = (curPt, shiftHeld) => {
+    if (!_phProteusDrag || !curPt) return;
+    _phProteusDrag.lastCurPt = curPt;
+    const dx = curPt.x - _phProteusDrag.startWx;
+    const dy = curPt.y - _phProteusDrag.startWy;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) _phProteusDrag.moved = true;
+    if (!_phProteusDrag.moved) return;
+    if (!_phProteusDrag.undoSaved) {
+      if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
+      phProteusPushUndo(c);
+      _phProteusDrag.undoSaved = true;
+    }
+    const freeDrag = phProteusIsFreeMode(shiftHeld);
+    let anyPosChanged = false;
+    _phProteusDrag.ids.forEach(id => {
+      const nd = c.nodes.find(x => x.id === id);
+      const op = _phProteusDrag.origPos[id];
+      if (!nd || !op) return;
+      let nx, ny;
+      if (freeDrag) {
+        nx = Math.round(op.x + dx);
+        ny = Math.round(op.y + dy);
+      } else if (nd.type === 'JUNCTION') {
+        const cx = Math.round((op.x + 8 + dx) / PH_PR_GRID) * PH_PR_GRID;
+        const cy = Math.round((op.y + 8 + dy) / PH_PR_GRID) * PH_PR_GRID;
+        nx = cx - 8;
+        ny = cy - 8;
+      } else {
+        nx = Math.round((op.x + dx) / PH_PR_GRID) * PH_PR_GRID;
+        ny = Math.round((op.y + dy) / PH_PR_GRID) * PH_PR_GRID;
+      }
+      if (nx !== nd.x || ny !== nd.y) {
+        nd.x = nx;
+        nd.y = ny;
+        anyPosChanged = true;
+      }
+    });
+    if (anyPosChanged) phProteusRefreshSvgOnly(true);
+  };
+
   _phProteusDrag = {
     startWx: startPt.x,
     startWy: startPt.y,
+    lastCurPt: startPt,
     origPos,
     ids: curSel.slice(),
     moved: false,
     undoSaved: false,
     shiftToggleId,
+    applyAt,
     pointerId: ptrId
   };
 
@@ -4910,42 +5626,8 @@ function phProteusStartDrag(ev, nodeId) {
     const liveSvg = phProteusGetLiveSvg(null);
     if (!liveSvg) return;
     const curPt = phProteusClientToWorld(liveSvg, c, me.clientX, me.clientY);
-    const dx = curPt.x - _phProteusDrag.startWx;
-    const dy = curPt.y - _phProteusDrag.startWy;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) _phProteusDrag.moved = true;
-    if (_phProteusDrag.moved) {
-      if (!_phProteusDrag.undoSaved) {
-        if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
-        phProteusPushUndo(c);
-        _phProteusDrag.undoSaved = true;
-      }
-      const freeDrag = !!me.shiftKey;
-      let anyPosChanged = false;
-      _phProteusDrag.ids.forEach(id => {
-        const nd = c.nodes.find(x => x.id === id);
-        const op = _phProteusDrag.origPos[id];
-        if (!nd || !op) return;
-        let nx, ny;
-        if (freeDrag) {
-          nx = Math.round(op.x + dx);
-          ny = Math.round(op.y + dy);
-        } else if (nd.type === 'JUNCTION') {
-          const cx = Math.round((op.x + 8 + dx) / PH_PR_GRID) * PH_PR_GRID;
-          const cy = Math.round((op.y + 8 + dy) / PH_PR_GRID) * PH_PR_GRID;
-          nx = cx - 8;
-          ny = cy - 8;
-        } else {
-          nx = Math.round((op.x + dx) / PH_PR_GRID) * PH_PR_GRID;
-          ny = Math.round((op.y + dy) / PH_PR_GRID) * PH_PR_GRID;
-        }
-        if (nx !== nd.x || ny !== nd.y) {
-          nd.x = nx;
-          nd.y = ny;
-          anyPosChanged = true;
-        }
-      });
-      if (anyPosChanged) phProteusRefreshSvgOnly(true);
-    }
+    _phPrLastPointerWorld = curPt;
+    applyAt(curPt, me.shiftKey);
   };
 
   const cleanup = () => {
@@ -4971,17 +5653,47 @@ function phProteusStartDrag(ev, nodeId) {
     if (_phProteusDrag && _phProteusDrag.pointerId !== undefined && ue && ue.pointerId !== undefined && ue.pointerId !== _phProteusDrag.pointerId) return;
     const wasMoved = !!(_phProteusDrag && _phProteusDrag.moved);
     const shiftToggleId = _phProteusDrag ? _phProteusDrag.shiftToggleId : null;
+    const draggedIds = _phProteusDrag ? _phProteusDrag.ids.slice() : [nodeId];
     cleanup();
     if (wasMoved) {
       _phPrLastNodeClick = { id: null, ts: 0 };
+      const candIds = new Set();
+      draggedIds.forEach(id => candIds.add(id));
+      c.wires.forEach(xw => {
+        if (candIds.has(xw.from.nodeId) || candIds.has(xw.to.nodeId)) {
+          const nA = c.nodes.find(x => x.id === xw.from.nodeId);
+          const nB = c.nodes.find(x => x.id === xw.to.nodeId);
+          if (nA && nA.type === 'JUNCTION') candIds.add(nA.id);
+          if (nB && nB.type === 'JUNCTION') candIds.add(nB.id);
+        }
+      });
+      const merged = phProteusMergeCollinearJunctions(c, candIds);
       phProteusScheduleDraftSave(null, c);
-      phProteusRefreshLive(true);
+      phProteusRefreshLive(merged === 0);
       return;
     }
     if (shiftToggleId) {
       const nextSel = phProteusGetSelectedIds(c).filter(id => id !== shiftToggleId);
       phProteusSetSelection(c, nextSel);
       phProteusRefreshLive(true);
+      return;
+    }
+    if (node.type === 'JUNCTION' && !(ue && ue.shiftKey) && phProteusGetSelectedIds(c).length === 1) {
+      _phPrLastNodeClick = { id: null, ts: 0 };
+      _phPrWireTrail = [];
+      _phPrWireUndoPushed = false;
+      c.selectedPin = { nodeId, pinId: 'J' };
+      c.selectedWireId = null;
+      _phPrLastBendTs = Date.now();
+      phProteusRefreshLive(true);
+      const liveSvg = phProteusGetLiveSvg(null);
+      const cx = ue && typeof ue.clientX === 'number' ? ue.clientX : ev.clientX;
+      const cy = ue && typeof ue.clientY === 'number' ? ue.clientY : ev.clientY;
+      if (liveSvg && typeof cx === 'number' && typeof cy === 'number') {
+        const pt = phProteusClientToWorld(liveSvg, c, cx, cy);
+        _phPrLastPointerWorld = pt;
+        phProteusUpdatePreviewWireAt(c, pt, phProteusIsFreeMode(ue && ue.shiftKey));
+      }
       return;
     }
     const now = Date.now();
@@ -5261,20 +5973,22 @@ function phProteusRenderSceneInnerHtml(c) {
       ? `<path d="${d}" fill="none" stroke="${isSelWire ? '#ffffff' : '#38bdf8'}" stroke-opacity="${isSelWire ? '0.52' : '0.34'}" stroke-width="${isSelWire ? 9 : 7}" stroke-linecap="round" pointer-events="none"/>`
       : '';
     const bendHandle = isSelWire ? (() => {
-      const mid = phProteusWireMidpoint(n1, w.from.pinId, n2, w.to.pinId, wIdx);
-      const mx = mid.x.toFixed(1), my = mid.y.toFixed(1);
+      const handlePt = (c._wireClickPt && c._wireClickPt.wireId === w.id && Number.isFinite(c._wireClickPt.x) && Number.isFinite(c._wireClickPt.y))
+        ? c._wireClickPt
+        : phProteusWireMidpoint(n1, w.from.pinId, n2, w.to.pinId, wIdx);
+      const mx = handlePt.x.toFixed(1), my = handlePt.y.toFixed(1);
       return `
         <g class="cursor-grab" onpointerdown="phProteusSplitWireWithBend(event,'${phPrEsc(w.id)}',${mx},${my},true)" onclick="event.stopPropagation()">
-          <title>Kéo hoặc bấm để tạo điểm bẻ góc / ngã rẽ chữ T ngay tại đây</title>
+          <title>Kéo hoặc bấm để đặt điểm bẻ góc / ngã rẽ chữ T ngay tại vị trí vừa bấm</title>
           <circle cx="${mx}" cy="${my}" r="11" fill="transparent"/>
           <circle cx="${mx}" cy="${my}" r="7" fill="#0c4a6e" stroke="#38bdf8" stroke-width="1.6"/>
-          <text x="${mx}" y="${(mid.y + 3.5).toFixed(1)}" text-anchor="middle" fill="#e0f2fe" font-size="11" font-weight="bold" pointer-events="none">+</text>
+          <text x="${mx}" y="${(handlePt.y + 3.5).toFixed(1)}" text-anchor="middle" fill="#e0f2fe" font-size="11" font-weight="bold" pointer-events="none">+</text>
         </g>
       `;
     })() : '';
     return `
-      <g class="cursor-pointer" onpointerdown="if(event.button===0) event.stopPropagation()" onclick="phProteusWireClick(event,'${phPrEsc(w.id)}')">
-        <title>Bấm để chọn &amp; soi cả mạng • Đang cầm dây: bấm để cắm nhánh chữ T • Kéo dấu (+) để bẻ góc • Del hoặc nháy đúp để xóa (${phPrEsc(w.from.nodeId)}.${phPrEsc(w.from.pinId)} ↔ ${phPrEsc(w.to.nodeId)}.${phPrEsc(w.to.pinId)} = ${phProteusFormatVal(val, meta)})</title>
+      <g class="cursor-pointer" onpointerdown="phProteusWirePointerDown(event,'${phPrEsc(w.id)}')" onclick="event.stopPropagation()">
+        <title>Kéo trực tiếp đoạn dây để dời vị trí • Bấm bất kỳ đâu rồi bấm (+) hoặc Alt+Click để đặt điểm bẻ góc ngay tại đó • Đang cầm dây: bấm để cắm nhánh chữ T • Del hoặc nháy đúp để xóa (${phPrEsc(w.from.nodeId)}.${phPrEsc(w.from.pinId)} ↔ ${phPrEsc(w.to.nodeId)}.${phPrEsc(w.to.pinId)} = ${phProteusFormatVal(val, meta)})</title>
         <path d="${d}" fill="none" stroke="transparent" stroke-width="12"/>
         ${halo}
         <path d="${d}" fill="none" stroke="${col}" stroke-width="${swW}" ${val === 'Z' ? 'stroke-dasharray="5 4"' : ''} class="${active ? 'ph-wire-flow' : ''}"/>
@@ -5300,12 +6014,20 @@ function phProteusRenderSceneInnerHtml(c) {
       const rCore = isWiringFrom ? 6.5 : incCount >= 3 ? 5.5 : 4.5;
       return `
         <g class="${canTapNow ? 'cursor-crosshair' : 'cursor-grab'}" onpointerdown="phProteusStartDrag(event,'${n.id}')">
-          <title>Điểm bẻ góc / Nối nhánh (${incCount} dây • ${phProteusFormatVal(val, meta)}) — Kéo để bẻ dây • Bấm khi đang cầm dây để cắm nhánh chữ T • Nháy đúp để kéo thêm nhánh mới</title>
+          <title>Điểm bẻ góc / Nối nhánh (${incCount} dây • ${phProteusFormatVal(val, meta)}) — Bấm 1 lần để kéo dây nhánh mới • Kéo chấm tròn để dời góc • Alt+Kéo (hoặc kéo nút ↗) để rút dây trực tiếp</title>
           <circle cx="${cx}" cy="${cy}" r="13" fill="transparent"/>
           ${canTapNow ? `<circle cx="${cx}" cy="${cy}" r="9.5" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="1.3" stroke-dasharray="3 2" pointer-events="none"/>` : ''}
           ${(isSel || isPinNetHl) ? `<circle cx="${cx}" cy="${cy}" r="8.5" fill="none" stroke="${isSel ? '#38bdf8' : '#7dd3fc'}" stroke-width="1.8" pointer-events="none"/>` : ''}
           <circle cx="${cx}" cy="${cy}" r="${rCore}" fill="${isWiringFrom ? '#38bdf8' : pCol}" stroke="${isSel || isWiringFrom ? '#ffffff' : '#0f172a'}" stroke-width="1.6"/>
         </g>
+        ${isSel && !c.selectedPin ? `
+          <g class="cursor-crosshair" onpointerdown="phProteusPullWireFromJunction(event,'${n.id}')" onclick="event.stopPropagation()">
+            <title>Kéo dây trực tiếp ra từ điểm bẻ góc này</title>
+            <circle cx="${cx + 15}" cy="${cy - 15}" r="10" fill="transparent"/>
+            <circle cx="${cx + 15}" cy="${cy - 15}" r="6.5" fill="#0284c7" stroke="#e0f2fe" stroke-width="1.3"/>
+            <text x="${cx + 15}" y="${cy - 11.5}" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="bold" pointer-events="none">↗</text>
+          </g>
+        ` : ''}
       `;
     }
     const note = c.nodeNotes[n.id] || '';
@@ -5625,7 +6347,7 @@ function phProteusRenderInspectorHtml(c) {
           <span class="font-mono text-emerald-300 text-[11px] px-1.5 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30">${phPrEsc(phProteusFormatVal(val, meta))}</span>
           <span class="text-slate-400 text-[11px]">Cùng mạng (Net): <b class="text-sky-200">${netWires.length}</b> dây • <b class="text-sky-200">${netPins}</b> chân đang sáng</span>
           <div class="flex items-center gap-1.5 ml-auto flex-wrap">
-            <button type="button" onclick="phProteusSplitWireWithBend(event,'${phPrEsc(w.id)}')" class="px-2.5 py-1 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-400/50 font-bold text-[11px]" title="Chèn điểm bẻ góc / ngã rẽ chữ T vào giữa dây này">📐 + Điểm bẻ góc</button>
+            <button type="button" onclick="phProteusSplitWireWithBend(event,'${phPrEsc(w.id)}')" class="px-2.5 py-1 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-400/50 font-bold text-[11px]" title="Chèn điểm bẻ góc / ngã rẽ chữ T ngay tại vị trí vừa bấm trên dây (hoặc Alt+Click)">📐 + Điểm bẻ tại đây</button>
             <button type="button" onclick="phProteusDeleteWire(event,'${phPrEsc(w.id)}')" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]">🗑 Xóa dây này (Del)</button>
             ${netWires.length > 1 ? `<button type="button" onclick="phProteusDeleteNetWires(event,'${phPrEsc(w.id)}')" class="px-2 py-1 rounded-lg bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-500/40 text-[11px]">Xóa cả mạng (${netWires.length})</button>` : ''}
           </div>
@@ -5648,7 +6370,7 @@ function phProteusRenderInspectorHtml(c) {
       <div class="px-3 py-2 rounded-xl bg-slate-950/90 border border-cyan-400/50 text-xs flex flex-wrap items-center gap-2.5">
         <span class="font-mono font-bold text-cyan-300">● Điểm bẻ dây / Ngã rẽ chữ T</span>
         <span class="font-mono text-emerald-300 text-[11px] px-1.5 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30">${phPrEsc(phProteusFormatVal(val, meta))}</span>
-        <span class="text-slate-400 text-[11px]">Đang nối <b class="text-cyan-200">${incCount}</b> nhánh • Kéo chấm tròn để bẻ góc dây</span>
+        <span class="text-slate-400 text-[11px]">Đang nối <b class="text-cyan-200">${incCount}</b> nhánh • Bấm 1 lần hoặc kéo nút ↗ để rút dây nhánh mới • Kéo chấm tròn để dời góc</span>
         <div class="flex items-center gap-1.5 ml-auto flex-wrap">
           <button type="button" onclick="phProteusStartWireFromJunction(event,'${phPrEsc(n.id)}')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px]">🔌 Nối nhánh dây từ đây</button>
           ${incCount === 2 ? `<button type="button" onclick="phProteusBypassJunction(event,'${phPrEsc(n.id)}')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px]">〰 Tháo góc (nối thẳng)</button>` : ''}
@@ -5819,10 +6541,12 @@ function phProteusRenderActionBarHtml(c) {
   const selLabel = selIds.length > 1
     ? `Đang chọn ${selIds.length} khối (kéo 1 khối để di chuyển cả nhóm)`
     : selFirst ? `Đang chọn: ${PH_PROTEUS_MODELS[selFirst.type]?.code || selFirst.type}` : '';
+  const offGridCnt = phProteusCountOffGridNodes(c);
   return `
     <button type="button" onclick="phProteusToolbarAction('pulseAll')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">⚡ Xung CLK ↑</button>
     <button type="button" onclick="phProteusToolbarAction('toggleAutoClk')" class="px-2.5 py-1.5 rounded-lg ${c.autoClk ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-200 border border-slate-700'} font-semibold">${c.autoClk ? '⏸ Dừng CLK' : '▶ Auto CLK'}</button>
     <button type="button" onclick="phProteusToolbarAction('selectAll')" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700" title="Chọn tất cả (Ctrl+A)">Chọn hết</button>
+    <button type="button" onclick="phProteusToolbarAction('snapGrid')" class="px-2.5 py-1.5 rounded-lg ${offGridCnt > 0 ? 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/50 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'}" title="Căn toàn bộ IC &amp; điểm bẻ (kể cả mạch lưu cũ) khớp đúng ô lưới 20px">⊞ Căn lưới${offGridCnt > 0 ? ` (${offGridCnt})` : ''}</button>
     ${selIds.length > 0 ? `
       <span class="text-[11px] font-mono text-sky-300 px-2 py-1 rounded bg-sky-950/60 border border-sky-500/30">${phPrEsc(selLabel)}</span>
       <button type="button" onclick="phProteusToolbarAction('dupNode')" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 font-semibold" title="Nhân bản cả cụm (Ctrl+D)">📋 Nhân bản</button>
@@ -5847,9 +6571,12 @@ function phProteusRenderWireHintHtml(c) {
     ? 'Điểm bẻ góc (DOT)'
     : `${PH_PROTEUS_MODELS[srcNode?.type]?.code || c.selectedPin.nodeId}.${c.selectedPin.pinId}`;
   const bends = _phPrWireTrail.length;
+  const modeText = phProteusSnapGrid
+    ? `<b>Đi thẳng theo lưới 20px</b> (bấm nền 1 lần để bẻ góc, giữ <kbd class="px-1 rounded bg-slate-800 text-slate-200">Shift</kbd> đi tự do)`
+    : `<b>Chế độ đi tự do</b> (giữ <kbd class="px-1 rounded bg-slate-800 text-slate-200">Shift</kbd> để bám lưới 20px &amp; khóa trục thẳng)`;
   return `
     <div class="px-3 py-1.5 rounded-lg bg-sky-950/60 border border-sky-400/60 text-xs text-sky-200 font-mono flex flex-wrap items-center justify-between gap-2">
-      <span>🔌 Đang kéo dây từ <b>${phPrEsc(srcLbl)}</b>${bends ? ` (${bends} góc bẻ)` : ''} → <b>Đi thẳng theo lưới 20px</b> (bấm nền 1 lần để bẻ góc, giữ <kbd class="px-1 rounded bg-slate-800 text-slate-200">Shift</kbd> đi tự do) • <b>Chuột phải</b> lùi góc • <b>Esc</b> hủy.</span>
+      <span>🔌 Đang kéo dây từ <b>${phPrEsc(srcLbl)}</b>${bends ? ` (${bends} góc bẻ)` : ''} → ${modeText} • <b>Chuột phải</b> lùi góc • <b>Esc</b> hủy.</span>
       <div class="flex items-center gap-1.5 shrink-0">
         ${bends ? `<button type="button" onclick="phProteusStepBackWireHold()" class="px-2 py-0.5 rounded bg-amber-600/80 hover:bg-amber-500 text-white text-[11px] font-sans font-bold">↶ Lùi 1 góc</button>` : ''}
         <button type="button" onclick="phProteusCancelWireHold()" class="px-2 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-sans font-bold">✕ Hủy dây</button>
@@ -5868,6 +6595,9 @@ function phProteusRenderToolModeHtml() {
     <span class="w-px my-1 bg-slate-700/80"></span>
     <button type="button" onclick="phProteusToggleWireStyle()" title="Đổi kiểu đi dây Cong / Vuông góc né thân IC (Phím R)"
       class="px-2.5 py-1 rounded-lg font-bold transition ${isOrtho ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'}">${isOrtho ? '⎾ Dây vuông (R)' : '〰 Dây cong (R)'}</button>
+    <span class="w-px my-1 bg-slate-700/80"></span>
+    <button type="button" onclick="phProteusToggleGridSnap()" title="Bật/tắt bám lưới 20px &amp; khóa trục thẳng (Phím G • Giữ Shift để đảo nhanh)"
+      class="px-2.5 py-1 rounded-lg font-bold transition ${phProteusSnapGrid ? 'bg-cyan-600 text-white' : 'text-slate-300 hover:text-white'}">${phProteusSnapGrid ? '⊞ Lưới 20px (G)' : '⊹ Tự do (G)'}</button>
   `;
 }
 
@@ -6091,7 +6821,7 @@ function phRenderProteusSandbox(bp, alreadySolved) {
       </div>
 
       <div class="px-3 py-2 bg-slate-900/70 border border-slate-800 rounded-xl text-[11px] text-slate-400 flex flex-wrap gap-3 justify-between">
-        <span>Phím tắt: <b class="text-slate-200">V</b> Chọn vùng • <b class="text-slate-200">H / Space</b> Kéo bảng • <b class="text-slate-200">R</b> Dây cong/vuông • <b class="text-slate-200">+ / − / 0</b> Zoom &amp; Vừa khung • <b class="text-slate-200">Ctrl+A/C/V/D/Z/Y</b> • <b class="text-slate-200">←↑→↓</b> Dịch 20px (Shift: 5px) • <b class="text-slate-200">Del</b> Xóa</span>
+        <span>Phím tắt: <b class="text-slate-200">V</b> Chọn vùng • <b class="text-slate-200">H / Space</b> Kéo bảng • <b class="text-slate-200">R</b> Dây cong/vuông • <b class="text-slate-200">G</b> Lưới 20px • <b class="text-slate-200">Alt+Click</b> Đặt điểm bẻ • <b class="text-slate-200">+ / − / 0</b> Zoom &amp; Vừa khung • <b class="text-slate-200">Ctrl+A/C/V/D/Z/Y</b> • <b class="text-slate-200">←↑→↓</b> Dịch 20px (Shift: 5px) • <b class="text-slate-200">Del</b> Xóa</span>
         <span id="phPrStatusCount" class="font-mono text-slate-300">IC/Khối: ${c.nodes.length} • Dây nối: ${c.wires.length}${c._hasDraft ? ' • Tự lưu nháp ✓' : ''}</span>
       </div>
     </div>
