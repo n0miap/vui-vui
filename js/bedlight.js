@@ -31,6 +31,9 @@ let blSlideAt = 0;
 let blSlideTailTimer = null;
 let blWxLoaded = false;
 let blLastHealthAt = 0;
+let blCfgHoldUntilMs = 0;
+let blLcdWxViewIdx = -1;
+const blSliderHoldUntil = { lamp: 0, fft_br: 0, fft_spd: 0 };
 
 const BL_PHONE_WX_INTERVAL_MS = 60000;
 const BL_DEFAULT_HOME_LOC = { lat: '10.7492', lon: '106.6425', name: 'P. Bình Tiên, Q.6' };
@@ -245,7 +248,7 @@ function buildBedlightUI() {
             <div id="blRadarDistTxt" class="text-[11px] text-slate-400 mb-3">Khoảng cách: -- cm</div>
             <div class="mb-3">
               <div class="text-xs text-slate-300 mb-1">Độ sáng đèn: <b id="blLampPct" class="text-amber-300">0%</b></div>
-              <input id="blLampSlider" type="range" min="0" max="255" value="0" oninput="blOnSlide('lamp', this.value)" onchange="blCtrl({lamp:this.value})" class="w-full accent-cyan-400 cursor-pointer">
+              <input id="blLampSlider" type="range" min="0" max="255" value="0" oninput="blOnSlide('lamp', this.value)" onchange="blCommitSlide('lamp', this.value)" class="w-full accent-cyan-400 cursor-pointer">
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs">
               <button id="blAutoModeBtn" onclick="blCtrl({action:26})" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition">Tự động Đèn: ĐANG BẬT</button>
@@ -269,11 +272,11 @@ function buildBedlightUI() {
             <div class="text-xs text-amber-300 mb-2 truncate">Đang phát: <b id="blFftTrack">--</b></div>
             <div class="mb-2">
               <div class="text-xs text-slate-300 mb-1">Độ sáng LED: <b id="blFftBrLbl" class="text-cyan-300">180</b></div>
-              <input id="blFftBr" type="range" min="10" max="255" value="180" oninput="blOnSlide('fft_br', this.value)" onchange="blCtrl({fft_br:this.value})" class="w-full accent-cyan-400 cursor-pointer">
+              <input id="blFftBr" type="range" min="10" max="255" value="180" oninput="blOnSlide('fft_br', this.value)" onchange="blCommitSlide('fft_br', this.value)" class="w-full accent-cyan-400 cursor-pointer">
             </div>
             <div class="mb-2.5">
               <div class="text-xs text-slate-300 mb-1">Tốc độ hiệu ứng: <b id="blFftSpdLbl" class="text-cyan-300">100%</b></div>
-              <input id="blFftSpd" type="range" min="10" max="200" value="100" oninput="blOnSlide('fft_spd', this.value)" onchange="blCtrl({fft_spd:this.value})" class="w-full accent-cyan-400 cursor-pointer">
+              <input id="blFftSpd" type="range" min="10" max="200" value="100" oninput="blOnSlide('fft_spd', this.value)" onchange="blCommitSlide('fft_spd', this.value)" class="w-full accent-cyan-400 cursor-pointer">
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs mb-2">
               <button onclick="blCtrl({fft_power:'toggle'})" class="px-2.5 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Bật/Tắt FFT</button>
@@ -583,6 +586,7 @@ function buildBedlightUI() {
               <div class="min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">Ở NHÀ · LCD</span>
+                  <span id="blHomeLcdBadge" class="hidden text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Đang hiện LCD</span>
                   <span id="blHomeWxName" class="text-sm font-bold text-white truncate">P. Bình Tiên, Q.6</span>
                 </div>
                 <div id="blHomeWxMeta" class="text-[11px] text-slate-400 mt-1 font-mono">--</div>
@@ -1018,6 +1022,19 @@ function blCoerceIntFields(obj, keys) {
 }
 
 async function blPostForm(path, obj) {
+  if (getBedlightTransportMode() === 'direct' && blWs && blWs.readyState === WebSocket.OPEN) {
+    let wsPayload = null;
+    if (path === 'control') wsPayload = Object.assign({ type: 'ctrl' }, blCoerceIntFields(obj, ['lamp', 'fan', 'action', 'fft_br', 'fft_spd', 'fft_theme']));
+    else if (path === 'scene') wsPayload = { type: 'scene', scene: String(obj.scene || '') };
+    else if (path === 'sleeptimer') wsPayload = { type: 'sleep', min: Number(obj.min || 0) };
+    else if (path === 'screen') wsPayload = Object.assign({ type: 'screen', cmd: String(obj.cmd || '') }, obj.val !== undefined ? { val: Number(obj.val) } : {});
+    if (wsPayload) {
+      try {
+        blWs.send(JSON.stringify(wsPayload));
+        return { ok: true, via: 'ws' };
+      } catch (e) {}
+    }
+  }
   if (getBedlightTransportMode() === 'firebase') {
     if (path === 'control') {
       return blSendFirebaseCmd(Object.assign({ op: 'control' }, blCoerceIntFields(obj, ['lamp', 'fan', 'action', 'fft_br', 'fft_spd', 'fft_theme'])));
@@ -1059,6 +1076,7 @@ function blScr(c, v) { return blPostForm('screen', v !== undefined ? { cmd: c, v
 
 function blOnSlide(key, val) {
   const numVal = Number(val);
+  blSliderHoldUntil[key] = Date.now() + 2000;
   if (key === 'lamp' && blEl('blLampPct')) blEl('blLampPct').textContent = Math.round(numVal * 100 / 255) + '%';
   if (key === 'fft_br' && blEl('blFftBrLbl')) blEl('blFftBrLbl').textContent = numVal;
   if (key === 'fft_spd' && blEl('blFftSpdLbl')) blEl('blFftSpdLbl').textContent = numVal + '%';
@@ -1079,6 +1097,18 @@ function blOnSlide(key, val) {
     blSlideAt = Date.now();
     sendNow();
   }, throttleMs + 40);
+}
+
+function blCommitSlide(key, val) {
+  const numVal = Number(val);
+  blSliderHoldUntil[key] = Date.now() + 2000;
+  if (blSlideTailTimer) {
+    clearTimeout(blSlideTailTimer);
+    blSlideTailTimer = null;
+  }
+  const p = {};
+  p[key] = numVal;
+  blCtrl(p);
 }
 
 function blUpdateHeaderChip(d, online) {
@@ -1133,8 +1163,10 @@ function blApplyStatus(d, isOnline = true) {
   blEl('blRadarDistTxt').textContent = `Khoảng cách: ${d.dist} cm / Ngưỡng cài: ${maxD} cm`;
 
   blEl('blLampVal').textContent = d.lamp > 0 ? `${Math.round(d.lamp * 100 / 255)}% (${d.lamp})` : 'TẮT';
-  blEl('blLampPct').textContent = `${Math.round(d.lamp * 100 / 255)}%`;
-  if (document.activeElement !== blEl('blLampSlider')) blEl('blLampSlider').value = d.lamp;
+  if (Date.now() >= blSliderHoldUntil.lamp) {
+    blEl('blLampPct').textContent = `${Math.round(d.lamp * 100 / 255)}%`;
+    if (document.activeElement !== blEl('blLampSlider')) blEl('blLampSlider').value = d.lamp;
+  }
   blEl('blFanVal').textContent = d.fan ? 'ĐANG BẬT' : 'TẮT';
 
   const sm = blEl('blSleepMeta');
@@ -1178,10 +1210,14 @@ function blApplyStatus(d, isOnline = true) {
     }
   }
   blEl('blFftTrack').textContent = d.fftTrack || '--';
-  blEl('blFftBrLbl').textContent = d.fftBr;
-  if (document.activeElement !== blEl('blFftBr')) blEl('blFftBr').value = d.fftBr;
-  blEl('blFftSpdLbl').textContent = d.fftSpd + '%';
-  if (document.activeElement !== blEl('blFftSpd')) blEl('blFftSpd').value = d.fftSpd;
+  if (Date.now() >= blSliderHoldUntil.fft_br) {
+    blEl('blFftBrLbl').textContent = d.fftBr;
+    if (document.activeElement !== blEl('blFftBr')) blEl('blFftBr').value = d.fftBr;
+  }
+  if (Date.now() >= blSliderHoldUntil.fft_spd) {
+    blEl('blFftSpdLbl').textContent = d.fftSpd + '%';
+    if (document.activeElement !== blEl('blFftSpd')) blEl('blFftSpd').value = d.fftSpd;
+  }
 
   const fftCfgBadge = blEl('blFftCfgBadge');
   if (fftCfgBadge) {
@@ -1219,14 +1255,22 @@ function blApplyStatus(d, isOnline = true) {
 
   blEl('blSysHealth').innerHTML = `
     <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Thời gian chạy: <b class="text-white">${blFmtUptime(d.uptimeSec || 0)}</b></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">RAM trống: <b class="text-white">${d.freeHeapKb} KB</b></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Wi-Fi RSSI: <b class="text-white">${d.rssi} dBm</b></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">RAM trống: <b class="text-white">${Number(d.freeHeapKb || 0)} KB</b></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Wi-Fi RSSI: <b class="text-white">${Number(d.rssi || 0)} dBm</b></div>
     <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Nhiệt độ chip: <b class="text-white">${Number(d.chipTemp || 0).toFixed(1)} °C</b></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Tên miền: <b class="text-white">${d.host}.local</b></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Địa chỉ IP: <b class="text-white">${d.ip}</b></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Tên miền: <b class="text-white">${blEscHtml(d.host || '')}.local</b></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Địa chỉ IP: <b class="text-white">${blEscHtml(d.ip || '')}</b></div>
   `;
 
-  if (!blCfgInit && d.settings) {
+  const nextWxViewIdx = (d.wxViewIdx !== undefined && d.wxViewIdx !== null) ? Number(d.wxViewIdx) : -1;
+  if (nextWxViewIdx !== blLcdWxViewIdx) {
+    blLcdWxViewIdx = nextWxViewIdx;
+    const hBadge = blEl('blHomeLcdBadge');
+    if (hBadge) hBadge.classList.toggle('hidden', blLcdWxViewIdx !== 0);
+    if (blEl('blFavGrid')) blRenderFavGrid();
+  }
+
+  if (!blCfgInit && d.settings && Date.now() >= blCfgHoldUntilMs) {
     blCfgInit = true;
     const fmtHM = (h, m) => String(Math.max(0, Math.min(23, Number(h) || 0))).padStart(2, '0') + ':' + String(Math.max(0, Math.min(59, Number(m) || 0))).padStart(2, '0');
     blEl('blCMaxDist').value = d.settings.maxDist;
@@ -1497,9 +1541,9 @@ function blRenderWeatherBranch(prefix, w, opts = {}) {
 
   hEl.innerHTML = (w.hourly || []).map((h, i) =>
     `<div class="bg-slate-950/70 border border-slate-800 rounded-lg py-1.5 px-1">
-      <div class="${i ? 'text-slate-400' : 'text-cyan-400 font-semibold'}">${i ? String(h.hour).padStart(2, '0') + 'h' : 'Bây giờ'}</div>
-      <b class="text-sm text-white">${h.temp}°C</b>
-      <div class="text-[11px] ${h.rain >= 30 ? 'text-sky-400' : 'text-slate-500'}">${h.rain}% mưa</div>
+      <div class="${i ? 'text-slate-400' : 'text-cyan-400 font-semibold'}">${i ? String(Number(h.hour || 0)).padStart(2, '0') + 'h' : 'Bây giờ'}</div>
+      <b class="text-sm text-white">${Number(h.temp || 0)}°C</b>
+      <div class="text-[11px] ${Number(h.rain || 0) >= 30 ? 'text-sky-400' : 'text-slate-500'}">${Number(h.rain || 0)}% mưa</div>
     </div>`
   ).join('');
 
@@ -1511,19 +1555,22 @@ function blRenderWeatherBranch(prefix, w, opts = {}) {
   const sp = Math.max(1, mx - mn);
 
   dEl.innerHTML = ds.map((x, i) => {
-    const l = Math.round(((x.min - mn) * 100) / sp);
-    const wid = Math.max(8, Math.round(((x.max - x.min) * 100) / sp));
-    const nm = i === 0 ? `H.Nay ${x.day}/${x.month}` : `${dows[x.dow] || '--'} ${x.day}/${x.month}`;
+    const xMin = Number(x.min || 0);
+    const xMax = Number(x.max || 0);
+    const xRain = Number(x.rain || 0);
+    const l = Math.round(((xMin - mn) * 100) / sp);
+    const wid = Math.max(8, Math.round(((xMax - xMin) * 100) / sp));
+    const nm = i === 0 ? `H.Nay ${Number(x.day)}/${Number(x.month)}` : `${dows[x.dow] || '--'} ${Number(x.day)}/${Number(x.month)}`;
     const col = i === 0 ? 'text-cyan-400' : (x.dow === 0 ? 'text-amber-400' : 'text-white');
     return `<div class="grid grid-cols-[80px_58px_36px_28px_1fr_38px] items-center gap-1.5 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2 py-1">
       <b class="${col}">${blEscHtml(nm)}</b>
       <span class="text-slate-400">${blEscHtml(blWeatherCodeText(x.code))}</span>
-      <span class="${x.rain >= 40 ? 'text-sky-400' : 'text-slate-500'}">${x.rain}%</span>
-      <span class="text-sky-300 text-right">${x.min}°</span>
+      <span class="${xRain >= 40 ? 'text-sky-400' : 'text-slate-500'}">${xRain}%</span>
+      <span class="text-sky-300 text-right">${xMin}°</span>
       <div class="h-1.5 bg-slate-800 rounded-full relative overflow-hidden">
         <div class="absolute top-0 bottom-0 bg-gradient-to-r from-sky-400 to-amber-400 rounded-full" style="left:${l}%;width:${Math.min(100 - l, wid)}%"></div>
       </div>
-      <b class="text-amber-300 text-right">${x.max}°C</b>
+      <b class="text-amber-300 text-right">${xMax}°C</b>
     </div>`;
   }).join('');
 }
@@ -1536,7 +1583,7 @@ async function blLoadHomeWeather(force) {
     if (force) {
       try {
         await blScr('wx_refresh');
-        if (mode === 'firebase') await new Promise((r) => setTimeout(r, 1800));
+        await new Promise((r) => setTimeout(r, 1800));
       } catch (e) {}
     }
 
@@ -1665,19 +1712,21 @@ function blRefreshAllWeather() {
 }
 
 async function blSyncHomeToPhoneLocation() {
-  const msgEl = blEl('blHomeSyncMsg') || blEl('blLocMsg');
+  const homeEl = blEl('blHomeSyncMsg');
+  const locEl = blEl('blLocMsg');
   const setMsg = (txt, tone = 'info') => {
-    if (!msgEl) return;
-    msgEl.textContent = txt;
-    msgEl.classList.remove('hidden');
-    if (msgEl.id === 'blHomeSyncMsg') {
-      msgEl.className = tone === 'ok'
+    if (homeEl) {
+      homeEl.textContent = txt;
+      homeEl.classList.remove('hidden');
+      homeEl.className = tone === 'ok'
         ? 'text-xs mt-2.5 px-3 py-2 rounded-xl border bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
         : (tone === 'err'
           ? 'text-xs mt-2.5 px-3 py-2 rounded-xl border bg-rose-950/50 border-rose-500/40 text-rose-200'
           : 'text-xs mt-2.5 px-3 py-2 rounded-xl border bg-cyan-950/50 border-cyan-500/40 text-cyan-200');
-    } else {
-      msgEl.className = `text-xs mt-2 ${tone === 'err' ? 'text-rose-400' : 'text-emerald-400'}`;
+    }
+    if (locEl) {
+      locEl.textContent = txt;
+      locEl.className = `text-xs mt-2 ${tone === 'err' ? 'text-rose-400' : (tone === 'ok' ? 'text-emerald-400' : 'text-cyan-300')}`;
     }
   };
 
@@ -1789,17 +1838,18 @@ async function blLoadFavorites(forceRemote = false) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const remote = await res.json();
     blFavLoadedRemote = true;
-    if (remote && Array.isArray(remote.items)) {
+    if (remote && typeof remote === 'object' && ('updatedAt' in remote || Array.isArray(remote.items))) {
       const remUpd = Number(remote.updatedAt || 0);
-      if (remUpd >= blFavUpdatedAt || !blFavLocs.length) {
-        blFavLocs = remote.items.slice(0, BL_MAX_FAV_LOCS);
+      const remItems = Array.isArray(remote.items) ? remote.items : [];
+      if (remUpd >= blFavUpdatedAt || (blFavUpdatedAt === 0 && !blFavLocs.length)) {
+        blFavLocs = remItems.slice(0, BL_MAX_FAV_LOCS);
         blFavUpdatedAt = remUpd;
         blSaveFavoritesLocal();
         blRenderFavGrid();
-      } else if (blFavLocs.length > 0) {
+      } else if (blFavUpdatedAt > remUpd || blFavLocs.length > 0) {
         await blSaveFavoritesToCloudAndDevice(blFavLocs);
       }
-    } else if (blFavLocs.length > 0) {
+    } else if (!remote && blFavLocs.length > 0) {
       await blSaveFavoritesToCloudAndDevice(blFavLocs);
     }
   } catch (e) {}
@@ -1807,7 +1857,7 @@ async function blLoadFavorites(forceRemote = false) {
 
 async function blSaveFavoritesToCloudAndDevice(nextItems) {
   blFavLocs = Array.isArray(nextItems) ? nextItems.slice(0, BL_MAX_FAV_LOCS) : [];
-  blFavUpdatedAt = Math.floor(Date.now() / 1000);
+  blFavUpdatedAt = Math.max(Math.floor(Date.now() / 1000), Number(blFavUpdatedAt || 0) + 1);
   blSaveFavoritesLocal();
   blRenderFavGrid();
 
@@ -2028,19 +2078,22 @@ function blRenderFavGrid() {
       w.daily.forEach((x) => { if (x.min < mn) mn = x.min; if (x.max > mx) mx = x.max; });
       const sp = Math.max(1, mx - mn);
       dailyHtml = `<div class="flex flex-col gap-1 pt-1">` + w.daily.map((x, i) => {
-        const l = Math.round(((x.min - mn) * 100) / sp);
-        const wid = Math.max(8, Math.round(((x.max - x.min) * 100) / sp));
-        const nm = i === 0 ? `H.Nay ${x.day}/${x.month}` : `${dows[x.dow] || '--'} ${x.day}/${x.month}`;
+        const xMin = Number(x.min || 0);
+        const xMax = Number(x.max || 0);
+        const xRain = Number(x.rain || 0);
+        const l = Math.round(((xMin - mn) * 100) / sp);
+        const wid = Math.max(8, Math.round(((xMax - xMin) * 100) / sp));
+        const nm = i === 0 ? `H.Nay ${Number(x.day)}/${Number(x.month)}` : `${dows[x.dow] || '--'} ${Number(x.day)}/${Number(x.month)}`;
         const col = i === 0 ? 'text-cyan-400' : (x.dow === 0 ? 'text-amber-400' : 'text-white');
         return `<div class="grid grid-cols-[76px_54px_34px_26px_1fr_36px] items-center gap-1 bg-slate-900/80 border border-slate-800/80 rounded-lg px-2 py-1 text-[11px]">
           <b class="${col}">${blEscHtml(nm)}</b>
           <span class="text-slate-400">${blEscHtml(blWeatherCodeText(x.code))}</span>
-          <span class="${x.rain >= 40 ? 'text-sky-400' : 'text-slate-500'}">${x.rain}%</span>
-          <span class="text-sky-300 text-right">${x.min}°</span>
+          <span class="${xRain >= 40 ? 'text-sky-400' : 'text-slate-500'}">${xRain}%</span>
+          <span class="text-sky-300 text-right">${xMin}°</span>
           <div class="h-1.5 bg-slate-800 rounded-full relative overflow-hidden">
             <div class="absolute top-0 bottom-0 bg-gradient-to-r from-sky-400 to-amber-400 rounded-full" style="left:${l}%;width:${Math.min(100 - l, wid)}%"></div>
           </div>
-          <b class="text-amber-300 text-right">${x.max}°C</b>
+          <b class="text-amber-300 text-right">${xMax}°C</b>
         </div>`;
       }).join('') + `</div>`;
     }
@@ -2055,31 +2108,33 @@ function blRenderFavGrid() {
         </div>
         <div class="grid grid-cols-3 sm:grid-cols-6 gap-1 text-center text-[11px]">
           ${(w.hourly || []).map((h, i) => `<div class="bg-slate-900/80 border border-slate-800 rounded-lg py-1 px-1">
-            <div class="${i ? 'text-slate-400' : 'text-cyan-400 font-semibold'}">${i ? String(h.hour).padStart(2, '0') + 'h' : 'Bây giờ'}</div>
-            <b class="text-white">${h.temp}°C</b>
-            <div class="text-[10px] ${h.rain >= 30 ? 'text-sky-400' : 'text-slate-500'}">${h.rain}%</div>
+            <div class="${i ? 'text-slate-400' : 'text-cyan-400 font-semibold'}">${i ? String(Number(h.hour || 0)).padStart(2, '0') + 'h' : 'Bây giờ'}</div>
+            <b class="text-white">${Number(h.temp || 0)}°C</b>
+            <div class="text-[10px] ${Number(h.rain || 0) >= 30 ? 'text-sky-400' : 'text-slate-500'}">${Number(h.rain || 0)}%</div>
           </div>`).join('')}
         </div>
-        <button type="button" onclick="blToggleFavDaily('${blEscHtml(it.id)}')" class="self-start text-[11px] text-cyan-300 hover:text-cyan-200 underline underline-offset-2">
+        <button type="button" data-id="${blEscHtml(it.id)}" onclick="blToggleFavDaily(this.dataset.id)" class="self-start text-[11px] text-cyan-300 hover:text-cyan-200 underline underline-offset-2">
           ${expanded ? 'Ẩn dự báo 7 ngày' : 'Xem dự báo 7 ngày'}
         </button>
         ${dailyHtml}`
       : `<div class="text-[11px] text-slate-400 py-2">Đang tải dữ liệu thời tiết Open-Meteo...</div>`;
 
-    return `<div class="bg-slate-950/75 border border-slate-800 rounded-xl p-3 flex flex-col gap-2">
+    const isLcdActive = (blLcdWxViewIdx === idx + 1);
+    return `<div class="bg-slate-950/75 border ${isLcdActive ? 'border-emerald-500/60' : 'border-slate-800'} rounded-xl p-3 flex flex-col gap-2">
       <div class="flex items-start justify-between gap-2 pb-1.5 border-b border-slate-800/80">
         <div class="min-w-0">
           <div class="flex items-center gap-1.5 flex-wrap">
             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">ƯA THÍCH #${idx + 1}</span>
+            ${isLcdActive ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Đang hiện LCD</span>` : ''}
             <span class="text-sm font-bold text-white truncate">${blEscHtml(it.name)}</span>
           </div>
           <div class="text-[10px] text-slate-400 font-mono mt-0.5">${blEscHtml(metaParts.join(' · '))}</div>
         </div>
         <div class="flex flex-wrap gap-1 shrink-0 text-[11px]">
-          <button type="button" onclick="blLoadFavoriteWeather('${blEscHtml(it.id)}', true)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Làm mới</button>
+          <button type="button" data-id="${blEscHtml(it.id)}" onclick="blLoadFavoriteWeather(this.dataset.id, true)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Làm mới</button>
           <button type="button" onclick="blShowLocationOnLcd(${idx + 1})" class="px-2 py-1 rounded bg-cyan-800/80 hover:bg-cyan-700 border border-cyan-500/60 text-cyan-100 font-medium">LCD</button>
-          <button type="button" onclick="blRenameFavorite('${blEscHtml(it.id)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Đổi tên</button>
-          <button type="button" onclick="blDeleteFavorite('${blEscHtml(it.id)}')" class="px-2 py-1 rounded bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-200">Xóa</button>
+          <button type="button" data-id="${blEscHtml(it.id)}" onclick="blRenameFavorite(this.dataset.id)" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Đổi tên</button>
+          <button type="button" data-id="${blEscHtml(it.id)}" onclick="blDeleteFavorite(this.dataset.id)" class="px-2 py-1 rounded bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-200">Xóa</button>
         </div>
       </div>
       ${wxHtml}
@@ -2105,9 +2160,17 @@ async function blSaveSettings(reset) {
     lcdBrDim: Number(blEl('blCLcdBrDim').value),
     lcdDimSec: Number(blEl('blCLcdDimSec').value)
   };
-  const r = await blPostForm('settings', body);
-  blCfgInit = false;
-  blEl('blCfgSaveMsg').textContent = r.ok ? 'Đã lưu cấu hình vào Flash NVS!' : 'Lỗi lưu cấu hình!';
+  try {
+    const r = await blPostForm('settings', body);
+    const ok = !r || r.ok !== false;
+    if (ok) {
+      blCfgHoldUntilMs = Date.now() + 3000;
+      blCfgInit = false;
+    }
+    blEl('blCfgSaveMsg').textContent = ok ? 'Đã lưu cấu hình vào Flash NVS!' : 'Lỗi lưu cấu hình!';
+  } catch (e) {
+    blEl('blCfgSaveMsg').textContent = 'Lỗi lưu cấu hình: ' + (e.message || e);
+  }
 }
 
 async function blSaveFftSettings(reset) {
@@ -2116,9 +2179,17 @@ async function blSaveFftSettings(reset) {
     fftEveBr: Number(blEl('blCFftEveBr').value),
     fftNightBr: Number(blEl('blCFftNightBr').value)
   };
-  const r = await blPostForm('settings', body);
-  blCfgInit = false;
-  blEl('blFftCfgSaveMsg').textContent = r.ok ? 'Đã lưu cài đặt FFT vào Flash NVS!' : 'Lỗi lưu cài đặt FFT!';
+  try {
+    const r = await blPostForm('settings', body);
+    const ok = !r || r.ok !== false;
+    if (ok) {
+      blCfgHoldUntilMs = Date.now() + 3000;
+      blCfgInit = false;
+    }
+    blEl('blFftCfgSaveMsg').textContent = ok ? 'Đã lưu cài đặt FFT vào Flash NVS!' : 'Lỗi lưu cài đặt FFT!';
+  } catch (e) {
+    blEl('blFftCfgSaveMsg').textContent = 'Lỗi lưu cài đặt FFT: ' + (e.message || e);
+  }
 }
 
 async function blSaveSlots() {
@@ -2129,8 +2200,13 @@ async function blSaveSlots() {
     s3: Number(blEl('blSlot3').value),
     s4: Number(blEl('blSlot4').value)
   };
-  const r = await blPostForm('slots', body);
-  blEl('blSlotMsg').textContent = r.ok ? 'Đã lưu 5 ô nút bấm vào Flash NVS!' : 'Lỗi lưu nút bấm!';
+  try {
+    const r = await blPostForm('slots', body);
+    const ok = !r || r.ok !== false;
+    blEl('blSlotMsg').textContent = ok ? 'Đã lưu 5 ô nút bấm vào Flash NVS!' : 'Lỗi lưu nút bấm!';
+  } catch (e) {
+    blEl('blSlotMsg').textContent = 'Lỗi lưu nút bấm: ' + (e.message || e);
+  }
 }
 
 function blSetBinhTien() {
@@ -2143,15 +2219,24 @@ async function blSaveLoc() {
   const lat = blEl('blLatIn').value.trim();
   const lon = blEl('blLonIn').value.trim();
   const name = blEl('blLocNameIn') ? blEl('blLocNameIn').value.trim() : '';
-  const r = await blPostForm('location', { lat, lon, name });
-  const ok = !r || r.ok !== false;
-  blEl('blLocMsg').textContent = ok ? 'Đã cập nhật tọa độ Nhà và đang tải lại thời tiết!' : 'Lỗi cập nhật tọa độ!';
-  if (ok) {
-    blHomeLoc = { lat, lon, name: name || blHomeLoc.name || BL_DEFAULT_HOME_LOC.name };
-    blHomeLocOverrideUntilMs = Date.now() + 8000;
-    try { localStorage.setItem('ee_bedlight_home_loc', JSON.stringify(blHomeLoc)); } catch (e) {}
-    if (blEl('blHomeWxName')) blEl('blHomeWxName').textContent = blHomeLoc.name;
-    setTimeout(() => blLoadHomeWeather(false), 2200);
+  const la = Number(lat), lo = Number(lon);
+  if (!lat || !lon || !Number.isFinite(la) || !Number.isFinite(lo) || la < -90 || la > 90 || lo < -180 || lo > 180) {
+    blEl('blLocMsg').textContent = 'Vĩ độ (-90..90) hoặc Kinh độ (-180..180) không hợp lệ!';
+    return;
+  }
+  try {
+    const r = await blPostForm('location', { lat, lon, name });
+    const ok = !r || r.ok !== false;
+    blEl('blLocMsg').textContent = ok ? 'Đã cập nhật tọa độ Nhà và đang tải lại thời tiết!' : 'Lỗi cập nhật tọa độ!';
+    if (ok) {
+      blHomeLoc = { lat, lon, name: name || blHomeLoc.name || BL_DEFAULT_HOME_LOC.name };
+      blHomeLocOverrideUntilMs = Date.now() + 8000;
+      try { localStorage.setItem('ee_bedlight_home_loc', JSON.stringify(blHomeLoc)); } catch (e) {}
+      if (blEl('blHomeWxName')) blEl('blHomeWxName').textContent = blHomeLoc.name;
+      setTimeout(() => blLoadHomeWeather(false), 2200);
+    }
+  } catch (e) {
+    blEl('blLocMsg').textContent = 'Lỗi cập nhật tọa độ: ' + (e.message || e);
   }
 }
 
@@ -2174,17 +2259,18 @@ async function blLoadIrList() {
       st.textContent = 'Sẵn sàng. Bấm [Học] hoặc sửa mã HEX rồi bấm [Lưu 30 phím vào Flash].';
       st.className = 'text-xs text-slate-400 mb-2';
     }
-    blEl('blIrList').innerHTML = (d.keys || []).map(k =>
-      `<div class="grid grid-cols-1 sm:grid-cols-[180px_115px_auto_auto_auto] items-center gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs">
-        <b class="text-slate-100 truncate">${k.label}</b>
-        <input id="blIrh${k.index}" type="text" value="${k.codeHex}" onchange="blIrSet(${k.index}, this.value)" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono">
+    blEl('blIrList').innerHTML = (d.keys || []).map(k => {
+      const idx = Number(k.index);
+      return `<div class="grid grid-cols-1 sm:grid-cols-[180px_115px_auto_auto_auto] items-center gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs">
+        <b class="text-slate-100 truncate">${blEscHtml(k.label)}</b>
+        <input id="blIrh${idx}" type="text" value="${blEscHtml(k.codeHex)}" onchange="blIrSet(${idx}, this.value)" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono">
         <div class="flex gap-1.5">
-          <button onclick="blIrOp('learn', ${k.index})" class="px-2.5 py-1 rounded ${d.learnIdx === k.index ? 'bg-amber-700 border-amber-500' : 'bg-cyan-700 border-cyan-500'} border text-white">${d.learnIdx === k.index ? 'Hủy học' : 'Học'}</button>
-          <button onclick="blIrOp('test', ${k.index})" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Thử</button>
-          <button onclick="blIrOp('clear', ${k.index})" class="px-2.5 py-1 rounded bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa</button>
+          <button onclick="blIrOp('learn', ${idx})" class="px-2.5 py-1 rounded ${d.learnIdx === idx ? 'bg-amber-700 border-amber-500' : 'bg-cyan-700 border-cyan-500'} border text-white">${d.learnIdx === idx ? 'Hủy học' : 'Học'}</button>
+          <button onclick="blIrOp('test', ${idx})" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Thử</button>
+          <button onclick="blIrOp('clear', ${idx})" class="px-2.5 py-1 rounded bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa</button>
         </div>
-      </div>`
-    ).join('');
+      </div>`;
+    }).join('');
   } catch (e) {}
 }
 
@@ -2248,16 +2334,16 @@ async function blLoadGifs() {
     const rawPrefix = (mode === 'direct') ? '/api/' : '/api/bedlight/';
     el.innerHTML = d.files.map(f => {
       const safeName = encodeURIComponent(f.name);
-      const jsName = f.name.replace(/'/g, "\\'");
+      const escName = blEscHtml(f.name);
       const thumbHtml = (mode === 'firebase')
         ? `<div class="w-full h-24 bg-slate-900 rounded-lg flex flex-col items-center justify-center text-cyan-400 border border-slate-800"><span class="text-xs font-mono font-bold">GIF</span><span class="text-[10px] text-slate-500 mt-1">Xem trước ở Wi-Fi nhà</span></div>`
-        : `<img src="${base}${rawPrefix}gifs/raw?name=${safeName}" loading="lazy" alt="${f.name}" class="w-full h-24 object-contain bg-black rounded-lg">`;
+        : `<img src="${base}${rawPrefix}gifs/raw?name=${safeName}" loading="lazy" alt="${escName}" class="w-full h-24 object-contain bg-black rounded-lg">`;
       return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-2 text-center">
         ${thumbHtml}
-        <div class="text-xs break-all text-slate-200"><b>${f.name}</b> <span class="text-slate-400">(${Math.round(f.size / 1024)}KB)</span></div>
+        <div class="text-xs break-all text-slate-200"><b>${escName}</b> <span class="text-slate-400">(${Math.round(Number(f.size || 0) / 1024)}KB)</span></div>
         <div class="flex justify-center gap-1.5 text-xs">
-          <button onclick="blPlayGif('${jsName}')" class="px-2.5 py-1 rounded bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Phát</button>
-          ${mode === 'firebase' ? '' : `<button onclick="blDelGif('${jsName}')" class="px-2.5 py-1 rounded bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa</button>`}
+          <button data-gif="${escName}" onclick="blPlayGif(this.dataset.gif)" class="px-2.5 py-1 rounded bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Phát</button>
+          ${mode === 'firebase' ? '' : `<button data-gif="${escName}" onclick="blDelGif(this.dataset.gif)" class="px-2.5 py-1 rounded bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa</button>`}
         </div>
       </div>`;
     }).join('');
@@ -2273,9 +2359,11 @@ async function blUploadGifs() {
   if (!files.length) return alert('Chọn ít nhất 1 tệp .gif!');
   const base = getBedlightApiBase();
   const prefix = (mode === 'direct') ? '/api/' : '/api/bedlight/';
+  let okCount = 0;
+  let failCount = 0;
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
-    await new Promise(res => {
+    const ok = await new Promise(res => {
       const fd = new FormData();
       fd.append('file', f, f.name);
       const xhr = new XMLHttpRequest();
@@ -2284,13 +2372,16 @@ async function blUploadGifs() {
           blEl('blUpProg').textContent = `Đang tải (${i + 1}/${files.length}) ${f.name}: ${Math.round(e.loaded * 100 / e.total)}%`;
         }
       };
-      xhr.onload = () => res();
-      xhr.onerror = () => res();
+      xhr.onload = () => res(xhr.status >= 200 && xhr.status < 300);
+      xhr.onerror = () => res(false);
       xhr.open('POST', base + prefix + 'gifs/upload');
       xhr.send(fd);
     });
+    if (ok) okCount++; else failCount++;
   }
-  blEl('blUpProg').textContent = `Đã tải lên xong ${files.length} tệp GIF!`;
+  blEl('blUpProg').textContent = failCount
+    ? `Đã tải ${okCount}/${files.length} tệp GIF (thất bại ${failCount} tệp).`
+    : `Đã tải lên xong ${okCount} tệp GIF!`;
   blEl('blGifFile').value = '';
   blLoadGifs();
 }
@@ -2360,11 +2451,11 @@ function blRenderHealth(d) {
       </div>
       <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
         <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Uptime: <b class="text-white">${blFmtUptime(bed.uptimeSec || 0)}</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Heap: <b class="text-white">${bed.freeHeapKb || 0}/${bed.minFreeHeapKb || 0} KB</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Heap: <b class="text-white">${Number(bed.freeHeapKb || 0)}/${Number(bed.minFreeHeapKb || 0)} KB</b></div>
         <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Nhiệt: <b class="text-white">${Number(bed.chipTemp || 0).toFixed(1)}°C</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Wi-Fi: <b class="text-white">${bed.rssi || 0} dBm</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Rớt Wi-Fi / FB: <b class="${(bed.wifiDrops || bed.fbFails) ? 'text-amber-300' : 'text-white'}">${bed.wifiDrops || 0} / ${bed.fbFails || 0}</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Lỗi ESP-NOW / SD: <b class="text-white">${bed.espNowFails || 0} · ${bed.sdMounted ? 'SD OK' : 'NO SD'}</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Wi-Fi: <b class="text-white">${Number(bed.rssi || 0)} dBm</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Rớt Wi-Fi / FB: <b class="${(bed.wifiDrops || bed.fbFails) ? 'text-amber-300' : 'text-white'}">${Number(bed.wifiDrops || 0)} / ${Number(bed.fbFails || 0)}</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Lỗi ESP-NOW / SD: <b class="text-white">${Number(bed.espNowFails || 0)} · ${bed.sdMounted ? 'SD OK' : 'NO SD'}</b></div>
       </div>
     </div>
 
@@ -2377,16 +2468,16 @@ function blRenderHealth(d) {
       </div>
       <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
         <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Uptime: <b class="text-white">${blFmtUptime(fft.uptimeSec || 0)}</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Heap: <b class="text-white">${fft.freeHeapKb || 0}/${fft.minFreeHeapKb || 0} KB</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Heap: <b class="text-white">${Number(fft.freeHeapKb || 0)}/${Number(fft.minFreeHeapKb || 0)} KB</b></div>
         <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Nhiệt: <b class="text-white">${Number(fft.chipTemp || 0).toFixed(1)}°C</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Rớt Wi-Fi / NOW: <b class="${(fft.wifiDrops || fft.espNowFails) ? 'text-amber-300' : 'text-white'}">${fft.wifiDrops || 0} / ${fft.espNowFails || 0}</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">PAJ7620 / I2C Rec: <b class="text-white">${fft.pajOk ? 'OK' : 'ERR'} · ${fft.i2cRecoveries || 0}</b></div>
-        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Max Frame / Br: <b class="text-white">${fft.maxFrameMs || 0}ms · ${fft.hwBrightness || 0}</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Rớt Wi-Fi / NOW: <b class="${(fft.wifiDrops || fft.espNowFails) ? 'text-amber-300' : 'text-white'}">${Number(fft.wifiDrops || 0)} / ${Number(fft.espNowFails || 0)}</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">PAJ7620 / I2C Rec: <b class="text-white">${fft.pajOk ? 'OK' : 'ERR'} · ${Number(fft.i2cRecoveries || 0)}</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Max Frame / Br: <b class="text-white">${Number(fft.maxFrameMs || 0)}ms · ${Number(fft.hwBrightness || 0)}</b></div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded p-2">
         <div class="flex items-center justify-between text-[11px] mb-1">
-          <span class="text-slate-300">Auto Power Limiter (Ngưỡng ${fft.maxLedMa || 1800} mA)</span>
-          <b class="font-mono ${!fft.online ? 'text-slate-400' : (pwrPct < 85 ? 'text-amber-300' : 'text-emerald-300')}">${fft.online ? `${fft.estCurrentMa || 0} mA (${pwrPct}%)` : '--'}</b>
+          <span class="text-slate-300">Auto Power Limiter (Ngưỡng ${Number(fft.maxLedMa || 1800)} mA)</span>
+          <b class="font-mono ${!fft.online ? 'text-slate-400' : (pwrPct < 85 ? 'text-amber-300' : 'text-emerald-300')}">${fft.online ? `${Number(fft.estCurrentMa || 0)} mA (${pwrPct}%)` : '--'}</b>
         </div>
         <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
           <div class="h-full ${pwrColor} transition-all" style="width:${pwrPct}%"></div>
