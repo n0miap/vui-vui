@@ -2186,6 +2186,9 @@ let _phPrCancelGesture = null;
 let _phPrLastWireClick = { id: null, ts: 0 };
 let _phPrLastCanvasClick = { x: 0, y: 0, ts: 0 };
 let _phPrLastNodeClick = { id: null, ts: 0 };
+let _phPrWireTrail = [];
+let _phPrWireUndoPushed = false;
+let _phPrLastBendTs = 0;
 let phProteusUserLibFilter = 'all'; // 'all' | 'fav'
 let phProteusUserLibQuery = '';
 let _phPrSaveFormOpen = false;
@@ -2381,6 +2384,8 @@ function phProteusStopAutoClock() {
 function phProteusResetSessionCache() {
   phProteusStopAutoClock();
   phProteusCancelActiveGesture();
+  _phPrWireTrail = [];
+  _phPrWireUndoPushed = false;
   if (typeof phProteusClosePropModal === 'function') phProteusClosePropModal();
   if (_phPrDraftTimer !== null) {
     clearTimeout(_phPrDraftTimer);
@@ -2598,6 +2603,8 @@ function phProteusLoadFromLibrary(libId) {
   if (!item) return;
   const c = phProteusGetCircuit();
   phProteusStopAutoClock();
+  _phPrWireTrail = [];
+  _phPrWireUndoPushed = false;
   phProteusPushUndo(c);
   const { nodes: cleanNodes, wires: cleanWires } = phProteusSanitizeImportedCircuit(item);
   c.nodes = cleanNodes;
@@ -2621,6 +2628,7 @@ function phProteusAppendFromLibrary(libId) {
   const item = list.find(x => x.id === libId);
   if (!item) return;
   const c = phProteusGetCircuit();
+  if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
   const { nodes: cleanNodes, wires: cleanWires } = phProteusSanitizeImportedCircuit(item);
   let maxRight = 40;
   c.nodes.forEach(n => {
@@ -2634,9 +2642,45 @@ function phProteusAppendFromLibrary(libId) {
   c.selectedWireId = null;
   c.selectedPin = null;
   phProteusInsertBlock(c, { nodes: cleanNodes, wires: cleanWires }, offX, offY);
+  phProteusFitView(c);
   phProteusScheduleDraftSave(null, c);
   phProteusRefreshLive(false);
   phProteusNotify(`+ Đã ghép cụm mạch "${item.name}" vào bảng đang mở!`);
+}
+
+function phProteusExportLibrarySlot(libId) {
+  const list = phProteusGetUserLibrary();
+  const item = list.find(x => x.id === libId);
+  if (!item) return null;
+  const payload = JSON.stringify({
+    version: 1,
+    name: item.name,
+    tag: item.tag || phProteusInferCircuitTag(item.nodes),
+    nodes: item.nodes,
+    wires: item.wires,
+    view: item.view || { panX: 0, panY: 0, zoom: 1.0 }
+  }, null, 2);
+  const safeSlug = String(item.name || 'circuit')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'circuit';
+  const fileName = `mini_proteus_${safeSlug}.json`;
+  try {
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+      phProteusNotify(`⬇ Đã xuất file ${fileName}!`);
+      return payload;
+    }
+  } catch (_) {}
+  if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+    navigator.clipboard.writeText(payload).then(() => phProteusNotify(`📋 Đã copy JSON "${item.name}" vào Clipboard!`));
+  }
+  return payload;
 }
 
 function phProteusToggleFavLibrary(libId) {
@@ -2794,6 +2838,7 @@ function phProteusRenderUserLibraryCardsHtml(c, preloadedAll) {
               <button type="button" onclick="phProteusAppendFromLibrary('${phPrEsc(it.id)}')" class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-bold" title="Ghép thêm cụm mạch này vào bảng hiện tại">+ Ghép</button>
               <button type="button" onclick="phProteusUpdateLibrarySlot('${phPrEsc(it.id)}')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700" title="Ghi đè bằng mạch đang vẽ">↻ Lưu đè</button>
               <button type="button" onclick="phProteusStartRenameLibrary('${phPrEsc(it.id)}')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 ml-auto" title="Đổi tên">✏</button>
+              <button type="button" onclick="phProteusExportLibrarySlot('${phPrEsc(it.id)}')" class="px-1.5 py-0.5 rounded bg-emerald-950/60 hover:bg-emerald-700 text-emerald-300 hover:text-white border border-emerald-500/30" title="Xuất / tải riêng mạch này thành file .json">⬇</button>
               <button type="button" onclick="phProteusDeleteLibrarySlot('${phPrEsc(it.id)}')" class="px-1.5 py-0.5 rounded bg-rose-950/70 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30" title="Xóa khỏi thư viện">🗑</button>
             </div>
           </div>
@@ -3053,10 +3098,15 @@ function phProteusBindKeyboardOnce() {
         phProteusCancelActiveGesture();
         phProteusRefreshLive(true);
       } else if (c.selectedPin || c.selectedWireId || sel.length > 0) {
-        c.selectedPin = null;
-        c.selectedWireId = null;
-        phProteusSetSelection(c, []);
-        phProteusRefreshLive(true);
+        if (c.selectedPin) {
+          c.selectedWireId = null;
+          phProteusSetSelection(c, []);
+          phProteusCancelWireHold();
+        } else {
+          c.selectedWireId = null;
+          phProteusSetSelection(c, []);
+          phProteusRefreshLive(true);
+        }
       }
     } else if ((e.ctrlKey || e.metaKey) && low === 'z' && !e.shiftKey) {
       if (c.undoStack && c.undoStack.length > 0) { e.preventDefault(); phProteusToolbarAction('undo'); }
@@ -3466,6 +3516,8 @@ function phProteusFormatVal(val, meta) {
 // ---------- Proteus UI Actions ----------
 function phProteusLoadPreset(key) {
   phProteusStopAutoClock();
+  _phPrWireTrail = [];
+  _phPrWireUndoPushed = false;
   const pid = phProteusActiveId();
   const prev = phProteusGetCircuit(pid);
   const next = phProteusClonePreset(key);
@@ -3480,6 +3532,7 @@ function phProteusAppendPreset(key) {
   const pre = PH_PROTEUS_PRESETS[key];
   if (!pre) return;
   const c = phProteusGetCircuit();
+  if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
   phProteusPushUndo(c);
   const stamp = Date.now().toString(36).slice(-4) + c.nodes.length;
   let existMaxX = 0;
@@ -3536,6 +3589,7 @@ function phProteusAddNode(type, silent) {
   const c = phProteusGetCircuit(pid);
   const m = PH_PROTEUS_MODELS[type];
   if (!m) return;
+  if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
   phProteusPushUndo(c);
   const id = phProteusNextId('u');
   const v = phProteusEnsureView(c);
@@ -3570,9 +3624,16 @@ function phProteusDeleteNodeById(ev, nodeId) {
   if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   const c = phProteusGetCircuit();
   if (!nodeId || !c.nodes.some(n => n.id === nodeId)) return;
+  if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
   phProteusPushUndo(c);
+  const candIds = new Set();
   c.nodes = c.nodes.filter(n => n.id !== nodeId);
-  c.wires = c.wires.filter(w => w.from.nodeId !== nodeId && w.to.nodeId !== nodeId);
+  c.wires = c.wires.filter(w => {
+    const rm = w.from.nodeId === nodeId || w.to.nodeId === nodeId;
+    if (rm) { candIds.add(w.from.nodeId); candIds.add(w.to.nodeId); }
+    return !rm;
+  });
+  phProteusPruneOrphanJunctions(c, candIds);
   if (c.selectedWireId && !c.wires.some(w => w.id === c.selectedWireId)) c.selectedWireId = null;
   phProteusSetSelection(c, phProteusGetSelectedIds(c).filter(id => id !== nodeId));
   if (c.selectedPin && c.selectedPin.nodeId === nodeId) c.selectedPin = null;
@@ -3585,10 +3646,17 @@ function phProteusDeleteSelectedNodes() {
   const c = phProteusGetCircuit();
   const sel = phProteusGetSelectedIds(c);
   if (!sel.length) return;
+  if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
   const delSet = new Set(sel);
   phProteusPushUndo(c);
+  const candIds = new Set();
   c.nodes = c.nodes.filter(n => !delSet.has(n.id));
-  c.wires = c.wires.filter(w => !delSet.has(w.from.nodeId) && !delSet.has(w.to.nodeId));
+  c.wires = c.wires.filter(w => {
+    const rm = delSet.has(w.from.nodeId) || delSet.has(w.to.nodeId);
+    if (rm) { candIds.add(w.from.nodeId); candIds.add(w.to.nodeId); }
+    return !rm;
+  });
+  phProteusPruneOrphanJunctions(c, candIds);
   if (c.selectedWireId && !c.wires.some(w => w.id === c.selectedWireId)) c.selectedWireId = null;
   if (c.selectedPin && delSet.has(c.selectedPin.nodeId)) c.selectedPin = null;
   phProteusSetSelection(c, []);
@@ -3664,38 +3732,231 @@ function phProteusDuplicateSelected() {
   phProteusRefreshLive(false);
 }
 
+function phProteusPruneOrphanJunctions(c, candidateIds) {
+  if (!c || !candidateIds || candidateIds.size === 0) return false;
+  const liveIds = new Set();
+  (c.wires || []).forEach(w => {
+    if (w && w.from && w.to) {
+      liveIds.add(w.from.nodeId);
+      liveIds.add(w.to.nodeId);
+    }
+  });
+  const pruned = new Set();
+  c.nodes = (c.nodes || []).filter(n => {
+    if (n.type === 'JUNCTION' && candidateIds.has(n.id) && !liveIds.has(n.id)) {
+      pruned.add(n.id);
+      return false;
+    }
+    return true;
+  });
+  if (pruned.size > 0) {
+    const curSel = phProteusGetSelectedIds(c).filter(id => !pruned.has(id));
+    phProteusSetSelection(c, curSel);
+    if (c.selectedPin && pruned.has(c.selectedPin.nodeId)) {
+      c.selectedPin = null;
+      _phPrWireTrail = [];
+      _phPrWireUndoPushed = false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function phProteusUpdatePreviewWireAt(c, pt) {
+  if (typeof document === 'undefined' || !c) return;
+  const prevWire = document.getElementById('phPrPreviewWire');
+  if (!prevWire) return;
+  if (!c.selectedPin || !pt) {
+    prevWire.setAttribute('visibility', 'hidden');
+    return;
+  }
+  const srcNode = c.nodes.find(n => n.id === c.selectedPin.nodeId);
+  if (!srcNode) {
+    prevWire.setAttribute('visibility', 'hidden');
+    return;
+  }
+  const p1 = phProteusPinCoords(srcNode, c.selectedPin.pinId);
+  if (phProteusWireStyle === 'ortho') {
+    if (srcNode.type === 'JUNCTION') {
+      prevWire.setAttribute('d', phProteusRoundedOrthoPath([[p1.x, p1.y], [pt.x, p1.y], [pt.x, pt.y]], 5));
+    } else {
+      const m1 = PH_PROTEUS_MODELS[srcNode.type];
+      const pin1 = m1 ? m1.pins.find(p => p.id === c.selectedPin.pinId) : null;
+      const s1 = pin1 ? pin1.side : 'R';
+      const stub = s1 === 'R' ? 22 : -22;
+      const sx1 = p1.x + stub;
+      const midX = (s1 === 'R' ? pt.x >= sx1 : pt.x <= sx1) ? Math.round((sx1 + pt.x) / 2) : sx1;
+      prevWire.setAttribute('d', phProteusRoundedOrthoPath([[p1.x, p1.y], [midX, p1.y], [midX, pt.y], [pt.x, pt.y]], 5));
+    }
+  } else {
+    const mx = Math.round((p1.x + pt.x) / 2);
+    prevWire.setAttribute('d', `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${pt.y}, ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
+  }
+  prevWire.setAttribute('visibility', 'visible');
+}
+
 function phProteusCancelWireHold() {
   const c = phProteusGetCircuit();
-  if (!c.selectedPin) return;
+  if (!c.selectedPin && _phPrWireTrail.length === 0) return;
+  let removedAny = false;
+  if (_phPrWireTrail.length > 0) {
+    const candJunctions = new Set();
+    const trailWires = new Set();
+    _phPrWireTrail.forEach(step => {
+      if (step.wireId) trailWires.add(step.wireId);
+      if (step.junctionId) candJunctions.add(step.junctionId);
+    });
+    const beforeW = c.wires.length;
+    c.wires = c.wires.filter(w => !trailWires.has(w.id));
+    if (c.wires.length !== beforeW) removedAny = true;
+    if (phProteusPruneOrphanJunctions(c, candJunctions)) removedAny = true;
+    if (_phPrWireUndoPushed && Array.isArray(c.undoStack) && c.undoStack.length > 0) {
+      c.undoStack.pop();
+    }
+  }
+  _phPrWireTrail = [];
+  _phPrWireUndoPushed = false;
   c.selectedPin = null;
-  phProteusRefreshLive(true);
+  if (removedAny) phProteusScheduleDraftSave(null, c);
+  phProteusRefreshLive(!removedAny);
+}
+
+function phProteusStepBackWireHold(ev) {
+  const c = phProteusGetCircuit();
+  if (!c.selectedPin) return false;
+  if (_phPrWireTrail.length > 0) {
+    const last = _phPrWireTrail.pop();
+    c.wires = c.wires.filter(w => w.id !== last.wireId);
+    c.selectedPin = last.prevPin ? { ...last.prevPin } : null;
+    if (last.junctionId) phProteusPruneOrphanJunctions(c, new Set([last.junctionId]));
+    if (_phPrWireTrail.length === 0 && _phPrWireUndoPushed) {
+      if (Array.isArray(c.undoStack) && c.undoStack.length > 0) c.undoStack.pop();
+      _phPrWireUndoPushed = false;
+    }
+    phProteusScheduleDraftSave(null, c);
+    phProteusRefreshLive(false);
+    if (c.selectedPin && ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+      const svg = phProteusGetLiveSvg(null);
+      if (svg) phProteusUpdatePreviewWireAt(c, phProteusClientToWorld(svg, c, ev.clientX, ev.clientY));
+    }
+    return true;
+  }
+  phProteusCancelWireHold();
+  return true;
 }
 
 function phProteusAddBendPoint(wx, wy) {
   const c = phProteusGetCircuit();
   if (!c.selectedPin) return null;
   if (!c.nodes.some(n => n.id === c.selectedPin.nodeId)) {
+    _phPrWireTrail = [];
+    _phPrWireUndoPushed = false;
     c.selectedPin = null;
     phProteusRefreshLive(true);
     return null;
   }
   const cx = Math.round(wx / 10) * 10;
   const cy = Math.round(wy / 10) * 10;
-  // If user double-clicked right on top of an existing JUNCTION dot, plug into it instead of stacking
+  // If user clicks right on top of an existing JUNCTION dot, plug into it and finish wire!
   const existingJ = c.nodes.find(n => n.type === 'JUNCTION' && Math.hypot((n.x + 8) - cx, (n.y + 8) - cy) <= 12);
   if (existingJ && existingJ.id !== c.selectedPin.nodeId) {
     phProteusPinClick(null, existingJ.id, 'J');
     return existingJ;
   }
-  phProteusPushUndo(c);
+  if (!_phPrWireUndoPushed) {
+    phProteusPushUndo(c);
+    _phPrWireUndoPushed = true;
+  }
+  const prevPin = { nodeId: c.selectedPin.nodeId, pinId: c.selectedPin.pinId };
+  const jNode = { id: phProteusNextId('j_'), type: 'JUNCTION', x: cx - 8, y: cy - 8, state: {} };
+  const wireId = phProteusNextId('w_');
+  c.nodes.push(jNode);
+  c.wires.push({
+    id: wireId,
+    from: { ...prevPin },
+    to: { nodeId: jNode.id, pinId: 'J' }
+  });
+  _phPrWireTrail.push({ prevPin, junctionId: jNode.id, wireId });
+  c.selectedPin = { nodeId: jNode.id, pinId: 'J' };
+  c.selectedWireId = null;
+  _phPrLastBendTs = Date.now();
+  c.presetKey = 'custom';
+  phProteusScheduleDraftSave(null, c);
+  phProteusRefreshLive(false);
+  phProteusUpdatePreviewWireAt(c, { x: cx, y: cy });
+  return jNode;
+}
+
+function phProteusTapWireAtEvent(ev, wireId) {
+  const c = phProteusGetCircuit();
+  if (!c.selectedPin) return null;
+  const wIdx = c.wires.findIndex(w => w.id === wireId);
+  if (wIdx < 0) return null;
+  const w = c.wires[wIdx];
+  // Ignore clicking a wire currently trailing from the held junction, or already directly incident on c.selectedPin (avoids hidden parallel duplicate)
+  const topTrail = _phPrWireTrail[_phPrWireTrail.length - 1];
+  if (topTrail && topTrail.wireId === w.id) return null;
+  const sp = c.selectedPin;
+  if ((w.from.nodeId === sp.nodeId && w.from.pinId === sp.pinId) || (w.to.nodeId === sp.nodeId && w.to.pinId === sp.pinId)) {
+    return null;
+  }
+  const n1 = c.nodes.find(n => n.id === w.from.nodeId);
+  const n2 = c.nodes.find(n => n.id === w.to.nodeId);
+  if (!n1 || !n2) return null;
+
+  let wx, wy;
+  const svg = phProteusGetLiveSvg(null);
+  if (svg && ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+    const pt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+    const pts = phProteusWirePoints(n1, w.from.pinId, n2, w.to.pinId, wIdx) || (() => {
+      const p1 = phProteusPinCoords(n1, w.from.pinId);
+      const p2 = phProteusPinCoords(n2, w.to.pinId);
+      return [[p1.x, p1.y], [p2.x, p2.y]];
+    })();
+    let bestDist = Infinity, bestX = pt.x, bestY = pt.y;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const ax = pts[i][0], ay = pts[i][1], bx = pts[i + 1][0], by = pts[i + 1][1];
+      const dx = bx - ax, dy = by - ay;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 0.01 ? Math.max(0, Math.min(1, ((pt.x - ax) * dx + (pt.y - ay) * dy) / len2)) : 0;
+      const px = ax + dx * t, py = ay + dy * t;
+      const d = Math.hypot(pt.x - px, pt.y - py);
+      if (d < bestDist) { bestDist = d; bestX = px; bestY = py; }
+    }
+    wx = bestX; wy = bestY;
+  } else {
+    const mid = phProteusWireMidpoint(n1, w.from.pinId, n2, w.to.pinId, wIdx);
+    wx = mid.x; wy = mid.y;
+  }
+  const cx = Math.round(wx / 10) * 10;
+  const cy = Math.round(wy / 10) * 10;
+
+  // Snap to endpoint junction if click is right next to it
+  for (const endNode of [n1, n2]) {
+    if (endNode.type === 'JUNCTION' && endNode.id !== c.selectedPin.nodeId && Math.hypot((endNode.x + 8) - cx, (endNode.y + 8) - cy) <= 12) {
+      phProteusPinClick(null, endNode.id, 'J');
+      return endNode;
+    }
+  }
+
+  if (!_phPrWireUndoPushed) {
+    phProteusPushUndo(c);
+    _phPrWireUndoPushed = true;
+  }
   const jNode = { id: phProteusNextId('j_'), type: 'JUNCTION', x: cx - 8, y: cy - 8, state: {} };
   c.nodes.push(jNode);
+  c.wires.splice(wIdx, 1,
+    { id: phProteusNextId('w_'), from: { ...w.from }, to: { nodeId: jNode.id, pinId: 'J' } },
+    { id: phProteusNextId('w_'), from: { nodeId: jNode.id, pinId: 'J' }, to: { ...w.to } }
+  );
   c.wires.push({
     id: phProteusNextId('w_'),
     from: { nodeId: c.selectedPin.nodeId, pinId: c.selectedPin.pinId },
     to: { nodeId: jNode.id, pinId: 'J' }
   });
-  c.selectedPin = { nodeId: jNode.id, pinId: 'J' };
+  c.selectedPin = null;
+  _phPrWireTrail = [];
+  _phPrWireUndoPushed = false;
   c.selectedWireId = null;
   c.presetKey = 'custom';
   phProteusScheduleDraftSave(null, c);
@@ -3769,6 +4030,8 @@ function phProteusStartWireFromJunction(ev, nodeId) {
   if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   const c = phProteusGetCircuit();
   if (!c.nodes.some(n => n.id === nodeId && n.type === 'JUNCTION')) return;
+  _phPrWireTrail = [];
+  _phPrWireUndoPushed = false;
   c.selectedWireId = null;
   c.selectedPin = { nodeId, pinId: 'J' };
   phProteusRefreshLive(true);
@@ -3780,13 +4043,19 @@ function phProteusPinClick(ev, nodeId, pinId) {
   const c = phProteusGetCircuit();
   c.selectedWireId = null;
   if (c.selectedPin && !c.nodes.some(n => n.id === c.selectedPin.nodeId)) {
+    _phPrWireTrail = [];
+    _phPrWireUndoPushed = false;
     c.selectedPin = null;
   }
   let circuitChanged = false;
   if (!c.selectedPin) {
+    _phPrWireTrail = [];
+    _phPrWireUndoPushed = false;
     c.selectedPin = { nodeId, pinId };
   } else if (c.selectedPin.nodeId === nodeId && c.selectedPin.pinId === pinId) {
-    c.selectedPin = null;
+    if (_phPrWireTrail.length > 0 && (Date.now() - _phPrLastBendTs) < 350) return;
+    phProteusCancelWireHold();
+    return;
   } else {
     const src = { nodeId: c.selectedPin.nodeId, pinId: c.selectedPin.pinId };
     const dst = { nodeId, pinId };
@@ -3795,12 +4064,14 @@ function phProteusPinClick(ev, nodeId, pinId) {
       (w.to.nodeId === src.nodeId && w.to.pinId === src.pinId && w.from.nodeId === dst.nodeId && w.from.pinId === dst.pinId)
     );
     if (!exists) {
-      phProteusPushUndo(c);
+      if (!_phPrWireUndoPushed) phProteusPushUndo(c);
       c.wires.push({ id: phProteusNextId('w_'), from: src, to: dst });
       c.presetKey = 'custom';
       circuitChanged = true;
       phProteusScheduleDraftSave(null, c);
     }
+    _phPrWireTrail = [];
+    _phPrWireUndoPushed = false;
     c.selectedPin = null;
   }
   phProteusRefreshLive(!circuitChanged);
@@ -3811,6 +4082,10 @@ function phProteusWireClick(ev, wireId) {
   phProteusBlurActiveInput();
   const c = phProteusGetCircuit();
   if (!wireId || !c.wires.some(w => w.id === wireId)) return;
+  if (c.selectedPin) {
+    phProteusTapWireAtEvent(ev, wireId);
+    return;
+  }
   const now = Date.now();
   const isDouble = (ev && Number(ev.detail) >= 2) || (_phPrLastWireClick.id === wireId && (now - _phPrLastWireClick.ts) < 380);
   if (isDouble) {
@@ -3829,9 +4104,12 @@ function phProteusDeleteWire(ev, wireId) {
   if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   const c = phProteusGetCircuit();
   const targetId = wireId || c.selectedWireId;
-  if (!targetId || !c.wires.some(w => w.id === targetId)) return;
+  const targetW = c.wires.find(w => w.id === targetId);
+  if (!targetW) return;
   phProteusPushUndo(c);
+  const candIds = new Set([targetW.from.nodeId, targetW.to.nodeId]);
   c.wires = c.wires.filter(w => w.id !== targetId);
+  phProteusPruneOrphanJunctions(c, candIds);
   if (c.selectedWireId === targetId) c.selectedWireId = null;
   c.presetKey = 'custom';
   phProteusScheduleDraftSave(null, c);
@@ -3846,7 +4124,16 @@ function phProteusDeleteNetWires(ev, wireId) {
   const root = c.pinRoots?.[`${wObj.from.nodeId}:${wObj.from.pinId}`];
   if (!root) { phProteusDeleteWire(ev, wObj.id); return; }
   phProteusPushUndo(c);
-  c.wires = c.wires.filter(w => c.pinRoots?.[`${w.from.nodeId}:${w.from.pinId}`] !== root);
+  const candIds = new Set();
+  c.wires = c.wires.filter(w => {
+    const inNet = c.pinRoots?.[`${w.from.nodeId}:${w.from.pinId}`] === root;
+    if (inNet) {
+      candIds.add(w.from.nodeId);
+      candIds.add(w.to.nodeId);
+    }
+    return !inNet;
+  });
+  phProteusPruneOrphanJunctions(c, candIds);
   c.selectedWireId = null;
   c.presetKey = 'custom';
   phProteusScheduleDraftSave(null, c);
@@ -4165,6 +4452,8 @@ function phProteusToolbarAction(action) {
       c.nodes = snap.nodes || [];
       c.wires = snap.wires || [];
       c.presetKey = snap.presetKey || 'custom';
+      _phPrWireTrail = [];
+      _phPrWireUndoPushed = false;
       c.selectedPin = null;
       c.selectedWireId = null;
       c.pinMeta = {};
@@ -4181,6 +4470,8 @@ function phProteusToolbarAction(action) {
       c.nodes = snap.nodes || [];
       c.wires = snap.wires || [];
       c.presetKey = snap.presetKey || 'custom';
+      _phPrWireTrail = [];
+      _phPrWireUndoPushed = false;
       c.selectedPin = null;
       c.selectedWireId = null;
       c.pinMeta = {};
@@ -4192,6 +4483,7 @@ function phProteusToolbarAction(action) {
   } else if (action === 'clear') {
     phProteusStopAutoClock();
     phProteusPushUndo(c);
+    _phPrWireTrail = []; _phPrWireUndoPushed = false;
     c.nodes = []; c.wires = []; c.selectedPin = null; c.selectedWireId = null; c.pinMeta = {}; phProteusSetSelection(c, []); c.presetKey = 'blank';
     c.view = { panX: 0, panY: 0, zoom: 1.0 };
     phProteusApplyViewBox(c);
@@ -4270,6 +4562,7 @@ function phProteusToolbarAction(action) {
       if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.wires)) {
         const { nodes: cleanNodes, wires: cleanWires } = phProteusSanitizeImportedCircuit(parsed);
         phProteusPushUndo(c);
+        _phPrWireTrail = []; _phPrWireUndoPushed = false;
         c.nodes = cleanNodes; c.wires = cleanWires; c.selectedPin = null; c.selectedWireId = null; c.pinMeta = {}; phProteusSetSelection(c, []); c.presetKey = 'saved';
         if (parsed.view) { c.view = parsed.view; phProteusEnsureView(c); }
         phProteusScheduleDraftSave(pid, c);
@@ -4309,6 +4602,8 @@ function phProteusToolbarAction(action) {
       if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.wires)) throw new Error('Invalid');
       const { nodes: validNodes, wires: validWires } = phProteusSanitizeImportedCircuit(parsed);
       phProteusPushUndo(c);
+      _phPrWireTrail = [];
+      _phPrWireUndoPushed = false;
       c.nodes = validNodes;
       c.wires = validWires;
       c.selectedPin = null;
@@ -4340,30 +4635,8 @@ function phProteusCanvasPointerMove(ev) {
   }
   const svg = phProteusGetLiveSvg(null);
   if (!svg || !prevWire) return;
-  const srcNode = c.nodes.find(n => n.id === c.selectedPin.nodeId);
-  if (!srcNode) {
-    prevWire.setAttribute('visibility', 'hidden');
-    return;
-  }
-  const p1 = phProteusPinCoords(srcNode, c.selectedPin.pinId);
   const pt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
-  if (phProteusWireStyle === 'ortho') {
-    if (srcNode.type === 'JUNCTION') {
-      prevWire.setAttribute('d', phProteusRoundedOrthoPath([[p1.x, p1.y], [pt.x, p1.y], [pt.x, pt.y]], 5));
-    } else {
-      const m1 = PH_PROTEUS_MODELS[srcNode.type];
-      const pin1 = m1 ? m1.pins.find(p => p.id === c.selectedPin.pinId) : null;
-      const s1 = pin1 ? pin1.side : 'R';
-      const stub = s1 === 'R' ? 22 : -22;
-      const sx1 = p1.x + stub;
-      const midX = (s1 === 'R' ? pt.x >= sx1 : pt.x <= sx1) ? Math.round((sx1 + pt.x) / 2) : sx1;
-      prevWire.setAttribute('d', phProteusRoundedOrthoPath([[p1.x, p1.y], [midX, p1.y], [midX, pt.y], [pt.x, pt.y]], 5));
-    }
-  } else {
-    const mx = Math.round((p1.x + pt.x) / 2);
-    prevWire.setAttribute('d', `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${pt.y}, ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
-  }
-  prevWire.setAttribute('visibility', 'visible');
+  phProteusUpdatePreviewWireAt(c, pt);
 }
 
 function phProteusStartPan(ev) {
@@ -4415,8 +4688,7 @@ function phProteusStartPan(ev) {
     const wasQuickRightClick = !!(_phProteusPan && _phProteusPan.button === 2 && !_phProteusPan.moved);
     cleanup();
     if (wasQuickRightClick && c.selectedPin) {
-      c.selectedPin = null;
-      phProteusRefreshLive(true);
+      phProteusStepBackWireHold(ue);
     }
   };
   _phPrCancelGesture = cleanup;
@@ -4438,12 +4710,16 @@ function phProteusCanvasPointerDown(ev) {
   }
   if (ev.button !== 0) return;
 
-  // Left-click drag on empty canvas -> Marquee Box Selection!
+  // Left-click drag on empty canvas -> Single-click bend if wiring (Proteus/LTspice style), else Marquee Box Selection!
   const svg = phProteusGetLiveSvg(null);
   if (!svg || typeof svg.getBoundingClientRect !== 'function') return;
   phProteusCancelActiveGesture();
   const c = phProteusGetCircuit();
   const startPt = phProteusClientToWorld(svg, c, ev.clientX, ev.clientY);
+  if (c.selectedPin) {
+    phProteusAddBendPoint(startPt.x, startPt.y);
+    return;
+  }
   const additive = !!ev.shiftKey;
   const ptrId = ev.pointerId;
   _phProteusMarquee = { x1: startPt.x, y1: startPt.y, x2: startPt.x, y2: startPt.y, moved: false, pointerId: ptrId };
@@ -4597,6 +4873,7 @@ function phProteusStartDrag(ev, nodeId) {
     if (Math.abs(dx) > 3 || Math.abs(dy) > 3) _phProteusDrag.moved = true;
     if (_phProteusDrag.moved) {
       if (!_phProteusDrag.undoSaved) {
+        if (_phPrWireTrail.length > 0 || c.selectedPin) phProteusCancelWireHold();
         phProteusPushUndo(c);
         _phProteusDrag.undoSaved = true;
       }
@@ -4934,8 +5211,8 @@ function phProteusRenderSceneInnerHtml(c) {
       `;
     })() : '';
     return `
-      <g class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusWireClick(event,'${phPrEsc(w.id)}')">
-        <title>Bấm để chọn &amp; soi cả mạng • Kéo dấu (+) để bẻ góc • Del hoặc nháy đúp để xóa (${phPrEsc(w.from.nodeId)}.${phPrEsc(w.from.pinId)} ↔ ${phPrEsc(w.to.nodeId)}.${phPrEsc(w.to.pinId)} = ${phProteusFormatVal(val, meta)})</title>
+      <g class="cursor-pointer" onpointerdown="if(event.button===0) event.stopPropagation()" onclick="phProteusWireClick(event,'${phPrEsc(w.id)}')">
+        <title>Bấm để chọn &amp; soi cả mạng • Đang cầm dây: bấm để cắm nhánh chữ T • Kéo dấu (+) để bẻ góc • Del hoặc nháy đúp để xóa (${phPrEsc(w.from.nodeId)}.${phPrEsc(w.from.pinId)} ↔ ${phPrEsc(w.to.nodeId)}.${phPrEsc(w.to.pinId)} = ${phProteusFormatVal(val, meta)})</title>
         <path d="${d}" fill="none" stroke="transparent" stroke-width="12"/>
         ${halo}
         <path d="${d}" fill="none" stroke="${col}" stroke-width="${swW}" ${val === 'Z' ? 'stroke-dasharray="5 4"' : ''} class="${active ? 'ph-wire-flow' : ''}"/>
@@ -5127,7 +5404,7 @@ function phProteusRenderSceneInnerHtml(c) {
         pinLabel = `${phPrFmtRk(rk)}k↓`;
       }
       return `
-        <g class="cursor-pointer" onpointerdown="event.stopPropagation()" onclick="phProteusPinClick(event,'${n.id}','${p.id}')">
+        <g class="cursor-pointer" onpointerdown="if(event.button===0) event.stopPropagation()" onclick="phProteusPinClick(event,'${n.id}','${p.id}')">
           <title>${phPrEsc(m.code)}.${phPrEsc(pinLabel)} = ${phProteusFormatVal(val, meta)} (Bấm để nối dây)</title>
           <circle cx="${pt.x}" cy="${pt.y}" r="11" fill="transparent"/>
           ${isPinNetHl ? `<circle cx="${pt.x}" cy="${pt.y}" r="9" fill="none" stroke="#38bdf8" stroke-width="1.7" pointer-events="none"/>` : ''}
@@ -5503,10 +5780,14 @@ function phProteusRenderWireHintHtml(c) {
   const srcLbl = srcNode?.type === 'JUNCTION'
     ? 'Điểm bẻ góc (DOT)'
     : `${PH_PROTEUS_MODELS[srcNode?.type]?.code || c.selectedPin.nodeId}.${c.selectedPin.pinId}`;
+  const bends = _phPrWireTrail.length;
   return `
     <div class="px-3 py-1.5 rounded-lg bg-sky-950/60 border border-sky-400/60 text-xs text-sky-200 font-mono flex flex-wrap items-center justify-between gap-2">
-      <span>🔌 Đang cầm dây từ <b>${phPrEsc(srcLbl)}</b> → <b>Nháy đúp nền</b> để tạo điểm bẻ góc • Bấm chân IC hoặc điểm bẻ khác để cắm dây • <b>Chuột phải / Esc</b> để hủy.</span>
-      <button type="button" onclick="phProteusCancelWireHold()" class="px-2 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-sans font-bold shrink-0">✕ Hủy nối dây</button>
+      <span>🔌 Đang kéo dây từ <b>${phPrEsc(srcLbl)}</b>${bends ? ` (${bends} góc bẻ)` : ''} → <b>Bấm nền 1 lần</b> để bẻ góc tiếp • Bấm chân IC hoặc dây có sẵn để cắm nhánh chữ T • <b>Chuột phải</b> lùi góc • <b>Esc</b> hủy.</span>
+      <div class="flex items-center gap-1.5 shrink-0">
+        ${bends ? `<button type="button" onclick="phProteusStepBackWireHold()" class="px-2 py-0.5 rounded bg-amber-600/80 hover:bg-amber-500 text-white text-[11px] font-sans font-bold">↶ Lùi 1 góc</button>` : ''}
+        <button type="button" onclick="phProteusCancelWireHold()" class="px-2 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-sans font-bold">✕ Hủy dây</button>
+      </div>
     </div>
   `;
 }
@@ -5607,6 +5888,7 @@ function phProteusRefreshLive(skipSolve, keepInspector) {
     const inspEl = document.getElementById('phPrInspectorMount');
     if (inspEl) inspEl.innerHTML = phProteusRenderInspectorHtml(c);
   }
+  if (typeof phProteusRefreshOpenPropModal === 'function') phProteusRefreshOpenPropModal();
 }
 
 function phProteusRefreshSandbox(skipSolve) {
@@ -5651,7 +5933,7 @@ function phRenderProteusSandbox(bp, alreadySolved) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="font-bold text-sm text-white">Mini-Proteus Sandbox Tự Do (Pan • Zoom • Chọn vùng • Digital + Analog)</h3>
-            <p class="text-[11px] text-slate-400">Nháy đúp IC để mở <b class="text-sky-300">bảng Thuộc tính &amp; Pinout</b> • Đang cầm dây: <b class="text-cyan-300">nháy đúp nền để bẻ góc</b> (dây khác cắm thẳng vào chấm bẻ được!) • Kéo chuột trái trên nền để <b class="text-sky-300">chọn vùng</b> • Chuột phải / <kbd class="px-1 rounded bg-slate-800 text-slate-200">Space</kbd> kéo bảng.</p>
+            <p class="text-[11px] text-slate-400">Nháy đúp IC để mở <b class="text-sky-300">bảng Thuộc tính &amp; Pinout</b> • Đang cầm dây: <b class="text-cyan-300">bấm 1 lần trên nền để bẻ góc</b> (chuột phải lùi góc, bấm thẳng lên dây khác để cắm chữ T) • Kéo trên nền để <b class="text-sky-300">chọn vùng</b>.</p>
           </div>
           <div id="phPrUndoRedoMount" class="flex items-center gap-1.5 flex-wrap">
             ${phProteusRenderUndoRedoHtml(c)}

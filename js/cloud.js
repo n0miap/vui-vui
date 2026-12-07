@@ -715,8 +715,14 @@
         if (Array.isArray(imported.boxes)) boxes = imported.boxes;
         if (Array.isArray(imported.categories)) categories = imported.categories;
         if (Array.isArray(imported.projects)) projects = imported.projects;
+        if (imported.projectWorkspaceState && typeof imported.projectWorkspaceState === 'object') {
+          projectWorkspaceState = imported.projectWorkspaceState;
+          try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState)); } catch (_) {}
+        }
         window._eeAuthJustSynced = true;
         init();
+        if (typeof phProteusSyncLibraryCacheFromWorkspace === 'function') phProteusSyncLibraryCacheFromWorkspace();
+        if (typeof phProteusRefreshUserLibraryMount === 'function') phProteusRefreshUserLibraryMount();
         await saveData();
         closeSettingsModal();
         alert(`✓ Đã khôi phục ${parts.length} linh kiện từ bản sao lưu SD (${slot})!`);
@@ -741,8 +747,14 @@
         if (Array.isArray(dec.boxes)) boxes = dec.boxes;
         if (Array.isArray(dec.categories)) categories = dec.categories;
         if (Array.isArray(dec.projects)) projects = dec.projects;
+        if (dec.projectWorkspaceState && typeof dec.projectWorkspaceState === 'object') {
+          projectWorkspaceState = dec.projectWorkspaceState;
+          try { localStorage.setItem('ee_project_workspace_state', JSON.stringify(projectWorkspaceState)); } catch (_) {}
+        }
         window._eeAuthJustSynced = true;
         init();
+        if (typeof phProteusSyncLibraryCacheFromWorkspace === 'function') phProteusSyncLibraryCacheFromWorkspace();
+        if (typeof phProteusRefreshUserLibraryMount === 'function') phProteusRefreshUserLibraryMount();
         await saveData();
         closeSettingsModal();
         alert(`✓ Đã giải mã & khôi phục ${parts.length} linh kiện từ bản SD Cloud (${slot})!`);

@@ -694,36 +694,19 @@ function phProteusRenderPropChipSvg(node, model, circuit) {
   `;
 }
 
+let _phPrOpenPropNodeId = null;
+
 function phProteusClosePropModal() {
+  _phPrOpenPropNodeId = null;
   const modal = document.getElementById('phPrPropModal');
   if (modal) modal.classList.add('hidden');
 }
 
-function phProteusOpenPropModal(nodeId) {
-  if (typeof document === 'undefined') return;
-  const c = typeof phProteusGetCircuit === 'function' ? phProteusGetCircuit() : null;
-  if (!c) return;
-  const node = c.nodes.find(n => n.id === nodeId);
-  if (!node || node.type === 'JUNCTION') return;
-  const model = typeof PH_PROTEUS_MODELS !== 'undefined' ? PH_PROTEUS_MODELS[node.type] : null;
-  if (!model) return;
-
-  const doc = phProteusGetDocForType(node.type, model);
-  const note = c.nodeNotes?.[node.id] || '';
-  const stock = phProteusFindWarehouseInfo(node.type, model);
-  const allBps = typeof phGetBlueprints === 'function' ? phGetBlueprints() : [];
-  const hasBlueprintPinout = allBps.some(bp => (bp.icProfiles || []).some(ic => ic.id === node.type || ic.code === model.code));
-
-  const kindBadge = model.kind === 'digital'
-    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-400/40">Digital TTL / CMOS</span>'
-    : (model.kind === 'analog' || model.kind === 'mixed')
-      ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/20 text-violet-300 border border-violet-400/40">Analog &amp; Mixed-Signal</span>'
-      : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">Nguồn &amp; Thiết bị đo</span>';
-
-  const pinRows = model.pins.map((p, idx) => {
+function phProteusRenderPropPinRowsHtml(node, model, circuit) {
+  return model.pins.map((p, idx) => {
     const pk = `${node.id}:${p.id}`;
-    const val = c.pinValues?.[pk];
-    const meta = c.pinMeta?.[pk];
+    const val = circuit?.pinValues?.[pk];
+    const meta = circuit?.pinMeta?.[pk];
     const fmt = typeof phProteusFormatVal === 'function' ? phProteusFormatVal(val, meta) : String(val ?? 'Z');
     const col = typeof phProteusWireColor === 'function' ? phProteusWireColor(val, meta) : '#94a3b8';
     const numMatch = String(p.label || '').match(/\((\d+)\)/);
@@ -747,6 +730,65 @@ function phProteusOpenPropModal(nodeId) {
       </tr>
     `;
   }).join('');
+}
+
+function phProteusRefreshOpenPropModal() {
+  if (!_phPrOpenPropNodeId || typeof document === 'undefined') return;
+  const modal = document.getElementById('phPrPropModal');
+  if (!modal || modal.classList.contains('hidden')) {
+    _phPrOpenPropNodeId = null;
+    return;
+  }
+  const c = typeof phProteusGetCircuit === 'function' ? phProteusGetCircuit() : null;
+  if (!c) return;
+  const node = c.nodes.find(n => n.id === _phPrOpenPropNodeId);
+  if (!node || node.type === 'JUNCTION') {
+    phProteusClosePropModal();
+    return;
+  }
+  const model = typeof PH_PROTEUS_MODELS !== 'undefined' ? PH_PROTEUS_MODELS[node.type] : null;
+  if (!model) return;
+  const noteEl = document.getElementById('phPrPropLiveNote');
+  if (noteEl) {
+    const note = c.nodeNotes?.[node.id] || '';
+    if (note) {
+      noteEl.textContent = `Live: ${note}`;
+      noteEl.classList.remove('hidden');
+    } else {
+      noteEl.textContent = '';
+      noteEl.classList.add('hidden');
+    }
+  }
+  const svgWrap = document.getElementById('phPrPropChipSvgWrap');
+  if (svgWrap) svgWrap.innerHTML = phProteusRenderPropChipSvg(node, model, c);
+  const tbody = document.getElementById('phPrPropPinTbody');
+  if (tbody) tbody.innerHTML = phProteusRenderPropPinRowsHtml(node, model, c);
+}
+
+function phProteusOpenPropModal(nodeId) {
+  if (typeof document === 'undefined') return;
+  const c = typeof phProteusGetCircuit === 'function' ? phProteusGetCircuit() : null;
+  if (!c) return;
+  const node = c.nodes.find(n => n.id === nodeId);
+  if (!node || node.type === 'JUNCTION') return;
+  const model = typeof PH_PROTEUS_MODELS !== 'undefined' ? PH_PROTEUS_MODELS[node.type] : null;
+  if (!model) return;
+  _phPrOpenPropNodeId = nodeId;
+
+  const doc = phProteusGetDocForType(node.type, model);
+  const note = c.nodeNotes?.[node.id] || '';
+  const stock = phProteusFindWarehouseInfo(node.type, model);
+  const allBps = typeof phGetBlueprints === 'function' ? phGetBlueprints() : [];
+  const hasBlueprintPinout = allBps.some(bp => (bp.icProfiles || []).some(ic => ic.id === node.type || ic.code === model.code));
+  const isSeqIc = ['74LS161', '74LS173', '74LS193', '74LS195', '74LS74', '74LS76', '74LS90', '74LS373', '74LS374', '74LS595', 'CD4017', 'CD4511'].includes(node.type);
+
+  const kindBadge = model.kind === 'digital'
+    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-400/40">Digital TTL / CMOS</span>'
+    : (model.kind === 'analog' || model.kind === 'mixed')
+      ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/20 text-violet-300 border border-violet-400/40">Analog &amp; Mixed-Signal</span>'
+      : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">Nguồn &amp; Thiết bị đo</span>';
+
+  const pinRows = phProteusRenderPropPinRowsHtml(node, model, c);
 
   let modal = document.getElementById('phPrPropModal');
   if (!modal) {
@@ -766,7 +808,7 @@ function phProteusOpenPropModal(nodeId) {
             <span class="text-lg font-mono font-extrabold text-sky-300">${phPrEsc(model.code)}</span>
             ${kindBadge}
             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">${phPrEsc(doc.pkg)}</span>
-            ${note ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-950/70 text-emerald-300 border border-emerald-500/40">Live: ${phPrEsc(note)}</span>` : ''}
+            <span id="phPrPropLiveNote" class="${note ? '' : 'hidden '}px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-950/70 text-emerald-300 border border-emerald-500/40">${note ? `Live: ${phPrEsc(note)}` : ''}</span>
           </div>
           <p class="text-xs text-slate-300 mt-1">${phPrEsc(model.label)} <span class="text-slate-500 font-mono">(${phPrEsc(node.id)})</span></p>
           <div class="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
@@ -797,8 +839,8 @@ function phProteusOpenPropModal(nodeId) {
 
           <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col items-center gap-2">
             <div class="text-[11px] font-bold uppercase tracking-wide text-slate-400">Sơ đồ chân (Live)</div>
-            ${phProteusRenderPropChipSvg(node, model, c)}
-            <div class="text-[10px] text-slate-400 text-center">Màu chân phản ánh trực tiếp mức điện áp / logic đang chạy trên bảng mạch.</div>
+            <div id="phPrPropChipSvgWrap" class="w-full">${phProteusRenderPropChipSvg(node, model, c)}</div>
+            <div class="text-[10px] text-slate-400 text-center">Màu chân tự động cập nhật theo mức điện áp / logic đang chạy.</div>
           </div>
         </div>
 
@@ -825,7 +867,7 @@ function phProteusOpenPropModal(nodeId) {
                   <th class="py-1.5 px-2">Chức năng chi tiết</th>
                 </tr>
               </thead>
-              <tbody>${pinRows}</tbody>
+              <tbody id="phPrPropPinTbody">${pinRows}</tbody>
             </table>
           </div>
         </div>
@@ -834,6 +876,8 @@ function phProteusOpenPropModal(nodeId) {
       <!-- Footer -->
       <div class="px-5 py-3 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" onclick="if(typeof phProteusToolbarAction==='function') phProteusToolbarAction('pulseAll')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold" title="Bắn 1 xung nhịp toàn mạch và xem chân đổi trạng thái ngay">⚡ Xung CLK ↑</button>
+          ${isSeqIc ? `<button type="button" onclick="if(typeof phProteusInspectorAction==='function') phProteusInspectorAction('${phPrEsc(node.id)}','resetReg')" class="px-2.5 py-1.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 text-amber-200 border border-amber-500/40 font-mono font-bold">↺ Reset Q = 0</button>` : ''}
           ${hasBlueprintPinout ? `<button type="button" onclick="phProteusClosePropModal();phJumpToIc('${phPrEsc(node.type)}')" class="px-3 py-1.5 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 border border-violet-500/40 font-semibold">🔍 Mở Sổ Tay Dự Án</button>` : ''}
           ${(stock && typeof openPinoutModal === 'function') ? `<button type="button" onclick="phProteusClosePropModal();openPinoutModal('${phPrEsc(stock.partId)}')" class="px-3 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 font-semibold">📦 Mở Pinout trong Kho</button>` : ''}
         </div>
