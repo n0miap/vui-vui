@@ -6,7 +6,7 @@
     function populateProjectDatalist() {
       const datalist = document.getElementById('projectDatalist');
       if (!datalist) return;
-      datalist.innerHTML = projects.map(p => `<option value="${p.name}">`).join('');
+      datalist.innerHTML = projects.map(p => `<option value="${escapeHtml(p.name)}">`).join('');
     }
 
     function renderProjectQuickChips() {
@@ -19,8 +19,8 @@
       container.innerHTML = `
         <span class="text-[10px] text-slate-500 self-center">Chọn nhanh:</span>` +
         projects.slice(0, 5).map(p => `
-          <button type="button" onclick="selectQuickProject('${p.name.replace(/'/g, "\\'")}')" class="text-[11px] px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition flex items-center gap-1">
-            <i data-lucide="plus" class="w-2.5 h-2.5"></i> ${p.name}
+          <button type="button" data-project="${escapeHtml(p.name)}" onclick="selectQuickProject(this.dataset.project)" class="text-[11px] px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition flex items-center gap-1">
+            <i data-lucide="plus" class="w-2.5 h-2.5"></i> ${escapeHtml(p.name)}
           </button>
         `).join('');
       lucide.createIcons();
@@ -69,37 +69,37 @@
       let html = projects.map(proj => {
         const inUseParts = parts.filter(p => p.project && p.project.toLowerCase() === proj.name.toLowerCase() && Number(p.inUse) > 0);
         const totalChips = inUseParts.reduce((s, p) => s + Number(p.inUse || 0), 0);
-        const escaped = proj.name.replace(/'/g, "\\'");
+        const safeProj = escapeHtml(proj.name);
 
         return `
         <div class="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3 flex flex-col gap-2.5 hover:border-slate-600 transition">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div>
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="font-bold text-sm text-sky-300">${proj.name}</span>
+                <span class="font-bold text-sm text-sky-300">${safeProj}</span>
                 <span class="text-[10px] font-mono px-2 py-0.5 rounded-full ${inUseParts.length > 0 ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30' : 'bg-slate-900 text-slate-500'}">
                   ${inUseParts.length} loại IC • ${totalChips} con đang cắm
                 </span>
               </div>
-              ${proj.note ? `<p class="text-[11px] text-slate-400 mt-0.5">${proj.note}</p>` : ''}
+              ${proj.note ? `<p class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(proj.note)}</p>` : ''}
             </div>
 
             <div class="flex items-center gap-1.5 flex-wrap">
-              <button onclick="openBomModal('${escaped}')" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-xs font-medium transition flex items-center gap-1" title="Bảng kê linh kiện BoM & Gom đồ dự án">
+              <button data-project="${safeProj}" onclick="openBomModal(this.dataset.project)" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-xs font-medium transition flex items-center gap-1" title="Bảng kê linh kiện BoM & Gom đồ dự án">
                 <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i> Bảng BoM
               </button>
               ${inUseParts.length > 0 ? `
-                <button onclick="returnPartsFromProject('${escaped}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-medium transition flex items-center gap-1" title="Đã tháo mạch: Thu hồi toàn bộ linh kiện này về hộp">
+                <button data-project="${safeProj}" onclick="returnPartsFromProject(this.dataset.project)" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-medium transition flex items-center gap-1" title="Đã tháo mạch: Thu hồi toàn bộ linh kiện này về hộp">
                   <i data-lucide="package-check" class="w-3.5 h-3.5"></i> Rút hết về hộp
                 </button>
               ` : ''}
-              <button onclick="filterPartsByProject('${escaped}')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition flex items-center gap-1" title="Lọc các linh kiện của dự án này trên kho">
+              <button data-project="${safeProj}" onclick="filterPartsByProject(this.dataset.project)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition flex items-center gap-1" title="Lọc các linh kiện của dự án này trên kho">
                 <i data-lucide="search" class="w-3.5 h-3.5"></i> Lọc trên kho
               </button>
-              <button onclick="renameProject('${escaped}')" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-white transition" title="Đổi tên dự án này">
+              <button data-project="${safeProj}" onclick="renameProject(this.dataset.project)" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-white transition" title="Đổi tên dự án này">
                 <i data-lucide="edit-2" class="w-3.5 h-3.5"></i>
               </button>
-              <button onclick="deleteProject('${escaped}')" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-rose-400 transition" title="Xóa dự án này">
+              <button data-project="${safeProj}" onclick="deleteProject(this.dataset.project)" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-rose-400 transition" title="Xóa dự án này">
                 <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
               </button>
             </div>
@@ -110,14 +110,14 @@
             ${inUseParts.length === 0 ? '<p class="text-[11px] text-slate-500 py-0.5">Hiện không có linh kiện nào đang cắm trên mạch này.</p>' : inUseParts.map(p => `
               <div class="flex items-center justify-between text-xs py-1 px-2 rounded hover:bg-slate-800/60">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="font-bold text-white">${p.name}</span>
-                  ${p.package ? `<span class="text-[10px] font-mono text-slate-400">(${p.package})</span>` : ''}
-                  <span class="text-slate-400 text-[11px] truncate hidden sm:inline">• ${p.desc || p.category}</span>
+                  <span class="font-bold text-white">${escapeHtml(p.name)}</span>
+                  ${p.package ? `<span class="text-[10px] font-mono text-slate-400">(${escapeHtml(p.package)})</span>` : ''}
+                  <span class="text-slate-400 text-[11px] truncate hidden sm:inline">• ${escapeHtml(p.desc || p.category)}</span>
                 </div>
                 <div class="flex items-center gap-2 shrink-0 ml-2">
-                  <span class="text-[10px] text-slate-400">${p.location || 'Chưa xếp ô'}</span>
+                  <span class="text-[10px] text-slate-400">${escapeHtml(p.location || 'Chưa xếp ô')}</span>
                   <span class="font-mono font-bold text-sky-400 bg-sky-950/60 px-1.5 py-0.5 rounded border border-sky-800/60">
-                    Đang cắm: ${p.inUse}
+                    Đang cắm: ${Number(p.inUse) || 0}
                   </span>
                 </div>
               </div>
@@ -138,7 +138,7 @@
             <button onclick="promptAssignUnassignedProject()" class="text-xs text-amber-300 hover:underline">Gán nhanh vào dự án</button>
           </div>
           <div class="flex flex-wrap gap-1.5">
-            ${unassignedInUse.map(p => `<span class="text-[11px] px-2 py-0.5 rounded bg-slate-900 text-amber-200 border border-amber-500/20 font-mono">${p.name} (x${p.inUse})</span>`).join('')}
+            ${unassignedInUse.map(p => `<span class="text-[11px] px-2 py-0.5 rounded bg-slate-900 text-amber-200 border border-amber-500/20 font-mono">${escapeHtml(p.name)} (x${Number(p.inUse) || 0})</span>`).join('')}
           </div>
         </div>`;
       }
@@ -271,10 +271,10 @@
       projects.forEach(pr => {
         const pList = allInUseParts.filter(p => p.project && p.project.toLowerCase() === pr.name.toLowerCase());
         const isAct = selectedInUseProject && selectedInUseProject.toLowerCase() === pr.name.toLowerCase();
-        const esc = pr.name.replace(/'/g, "\\'");
+        const safeName = escapeHtml(pr.name);
         html += `
-          <button type="button" onclick="filterPartsByProject('${esc}')" class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center gap-1.5 ${isAct ? 'bg-sky-600 text-white shadow-sm' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'}">
-            <span>${pr.name}</span>
+          <button type="button" data-project="${safeName}" onclick="filterPartsByProject(this.dataset.project)" class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center gap-1.5 ${isAct ? 'bg-sky-600 text-white shadow-sm' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'}">
+            <span>${safeName}</span>
             <span class="text-[10px] px-1.5 py-0.2 rounded-full ${isAct ? 'bg-sky-700 text-white' : 'bg-slate-900 text-sky-300'} font-mono">${pList.length}</span>
           </button>
         `;
@@ -293,9 +293,9 @@
       }
 
       if (selectedInUseProject && selectedInUseProject !== 'all' && selectedInUseProject !== '__unassigned__') {
-        const escProj = selectedInUseProject.replace(/'/g, "\\'");
+        const safeSel = escapeHtml(selectedInUseProject);
         html += `
-          <button type="button" onclick="openBomModal('${escProj}')" class="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 text-xs font-medium transition flex items-center gap-1 shrink-0 ml-auto" title="Xem bảng BoM của dự án này">
+          <button type="button" data-project="${safeSel}" onclick="openBomModal(this.dataset.project)" class="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 text-xs font-medium transition flex items-center gap-1 shrink-0 ml-auto" title="Xem bảng BoM của dự án này">
             <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i> Bảng BoM
           </button>
         `;
@@ -414,12 +414,12 @@
             </span>`;
           } else {
             if (alts.length > 0) {
-              statusCol = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-medium" title="Có ${alts[0].name} sẵn trong kho">
-                ⚡ Có IC thay thế (${alts[0].name})
+              statusCol = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-medium" title="Có ${escapeHtml(alts[0].name)} sẵn trong kho">
+                ⚡ Có IC thay thế (${escapeHtml(alts[0].name)})
               </span>`;
             } else if (!p.boxId || p.location === 'Chưa có trong kho') {
               statusCol = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-medium">
-                <span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span> Chưa có trong kho (Cần: ${p.minQty || 1})
+                <span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span> Chưa có trong kho (Cần: ${Number(p.minQty || 1)})
               </span>`;
             } else {
               statusCol = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-medium">
@@ -429,13 +429,14 @@
           }
 
           const hasBox = !!p.boxId;
+          const safePid = escapeHtml(p.id);
           const locCellHtml = hasBox ? `
-            <button onclick="closeBomModal(); locateInBox('${p.boxId}', '${p.cell}', '${p.subCell || ''}')" class="text-amber-300 hover:underline flex items-center gap-1 text-[11px]" title="Bấm để xem ô cất">
+            <button onclick="closeBomModal(); locateInBox('${escapeHtml(p.boxId)}', '${escapeHtml(p.cell)}', '${escapeHtml(p.subCell || '')}')" class="text-amber-300 hover:underline flex items-center gap-1 text-[11px]" title="Bấm để xem ô cất">
               <i data-lucide="map-pin" class="w-3 h-3 text-amber-400"></i>
-              <span class="truncate max-w-[120px]">${p.location || 'Chưa xếp ô'}</span>
+              <span class="truncate max-w-[120px]">${escapeHtml(p.location || 'Chưa xếp ô')}</span>
             </button>
           ` : `
-            <button onclick="closeBomModal(); openPartModal('${p.id}')" class="text-[11px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 flex items-center gap-1 transition" title="Bấm để xếp linh kiện này vào hộp">
+            <button onclick="closeBomModal(); openPartModal('${safePid}')" class="text-[11px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 flex items-center gap-1 transition" title="Bấm để xếp linh kiện này vào hộp">
               <i data-lucide="package-plus" class="w-3 h-3 text-amber-400"></i> Xếp vào hộp
             </button>
           `;
@@ -444,10 +445,10 @@
           <tr class="hover:bg-slate-800/40 transition">
             <td class="py-2.5 px-3">
               <div class="flex items-center gap-1.5">
-                <span class="font-bold text-white font-mono">${p.name}</span>
-                ${p.package ? `<span class="text-[10px] font-mono text-slate-400">(${p.package})</span>` : ''}
+                <span class="font-bold text-white font-mono">${escapeHtml(p.name)}</span>
+                ${p.package ? `<span class="text-[10px] font-mono text-slate-400">(${escapeHtml(p.package)})</span>` : ''}
               </div>
-              <p class="text-[11px] text-slate-400 truncate max-w-[200px]">${p.desc || p.category}</p>
+              <p class="text-[11px] text-slate-400 truncate max-w-[200px]">${escapeHtml(p.desc || p.category)}</p>
             </td>
             <td class="py-2.5 px-2">
               ${locCellHtml}
@@ -617,8 +618,8 @@
 
       select.innerHTML = '<option value="">-- Chọn linh kiện từ kho để thêm vào --</option>' +
         availableParts.map(p => `
-          <option value="${p.id}">
-            ${p.name} ${p.package ? `(${p.package})` : ''} - Trong hộp: ${p.qty} con [${p.location || 'Chưa xếp ô'}]
+          <option value="${escapeHtml(p.id)}">
+            ${escapeHtml(p.name)} ${p.package ? `(${escapeHtml(p.package)})` : ''} - Trong hộp: ${Number(p.qty) || 0} con [${escapeHtml(p.location || 'Chưa xếp ô')}]
           </option>
         `).join('');
     }
@@ -786,12 +787,13 @@
       const printWin = window.open('', '_blank');
       if (!printWin) return alert('Vui lòng cho phép mở popup để in bảng BoM!');
 
+      const safeTitleProj = escapeHtml(currentBomProjectName);
       const html = `
         <!DOCTYPE html>
         <html>
         <head>
           <meta charset="UTF-8">
-          <title>Bảng Kê BoM - ${currentBomProjectName}</title>
+          <title>Bảng Kê BoM - ${safeTitleProj}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
             h2 { margin-bottom: 4px; }
@@ -809,7 +811,7 @@
         <body>
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
-              <h2>BẢNG KÊ LINH KIỆN (BoM) - DỰ ÁN: ${currentBomProjectName}</h2>
+              <h2>BẢNG KÊ LINH KIỆN (BoM) - DỰ ÁN: ${safeTitleProj}</h2>
               <p>Ngày in: ${new Date().toLocaleDateString('vi-VN')} • EE Lab Inventory</p>
             </div>
             <button onclick="window.print()" style="padding: 8px 16px; cursor: pointer; font-weight: bold;">In Ngay</button>
@@ -830,11 +832,11 @@
               ${projParts.map((p, i) => `
                 <tr>
                   <td class="text-center">${i + 1}</td>
-                  <td><b>${p.name}</b><br><small style="color:#666;">${p.desc || p.category}</small></td>
-                  <td>${p.package || '-'}</td>
-                  <td>${p.location || 'Chưa xếp ô'}</td>
-                  <td class="text-center">${p.inUse || 0}</td>
-                  <td class="text-center">${p.qty || 0}</td>
+                  <td><b>${escapeHtml(p.name)}</b><br><small style="color:#666;">${escapeHtml(p.desc || p.category)}</small></td>
+                  <td>${escapeHtml(p.package || '-')}</td>
+                  <td>${escapeHtml(p.location || 'Chưa xếp ô')}</td>
+                  <td class="text-center">${Number(p.inUse || 0)}</td>
+                  <td class="text-center">${Number(p.qty || 0)}</td>
                   <td class="text-center"><div class="checkbox"></div></td>
                 </tr>
               `).join('')}

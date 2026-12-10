@@ -6,6 +6,7 @@
     let isBatchRunning = false;
     let batchCompleted = false;
     let batchAbortController = null;
+    let activeBatchRunId = 0;
 
     function openBatchEnrichModal() {
       batchCompleted = false;
@@ -23,6 +24,7 @@
       if (isBatchRunning) {
         if (!confirm('Quá trình quét đang diễn ra. Bạn có chắc muốn dừng lại và đóng không?')) return;
         isBatchRunning = false;
+        activeBatchRunId++;
         if (batchAbortController) batchAbortController.abort();
       }
       document.getElementById('batchEnrichModal').classList.add('hidden');
@@ -54,6 +56,7 @@
       }
       if (isBatchRunning) {
         isBatchRunning = false;
+        activeBatchRunId++;
         if (batchAbortController) batchAbortController.abort();
         const btn = document.getElementById('btnStartBatch');
         btn.innerHTML = '<i data-lucide="play" class="w-4 h-4 fill-slate-950"></i> Tiếp tục Quét';
@@ -91,7 +94,9 @@
       }
 
       isBatchRunning = true;
+      const myBatchRunId = ++activeBatchRunId;
       batchAbortController = new AbortController();
+      const batchSignal = batchAbortController.signal;
 
       const btn = document.getElementById('btnStartBatch');
       btn.innerHTML = '<i data-lucide="square" class="w-4 h-4 fill-white"></i> Dừng quét';
@@ -116,7 +121,7 @@
       let updatedSubCat = 0;
 
       for (let i = 0; i < targets.length; i++) {
-        if (!isBatchRunning) break;
+        if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
         const p = targets[i];
         const pct = Math.round(((i + 1) / targets.length) * 100);
         progressBar.style.width = pct + '%';
@@ -141,7 +146,8 @@
             }
           } else if (doDesc && (!p.desc || !p.desc.trim())) {
             try {
-              const info = await fetchDescForPart(p.name);
+              const info = await fetchDescForPart(p.name, batchSignal);
+              if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
               if (info && info.desc) {
                 p.desc = info.desc;
                 updatedDesc++;
@@ -153,8 +159,10 @@
 
         // 2. TÌM ẢNH PINOUT (CHỈ KHI Ô PINOUT ĐANG TRỐNG!)
         if (doPinout && (!p.pinout || !p.pinout.trim())) {
+          if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
           try {
-            const img = await fetchPinoutImageForPart(p.name, p.package || '');
+            const img = await fetchPinoutImageForPart(p.name, p.package || '', batchSignal);
+            if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
             if (img) {
               p.pinout = img;
               updatedPinout++;
@@ -165,8 +173,10 @@
 
         // 2.5 TÌM DATASHEET PDF CHÍNH HÃNG (CHỈ KHI ĐANG TRỐNG!)
         if (doDatasheet && (!p.datasheet || !p.datasheet.trim()) && typeof fetchDatasheetForPart === 'function') {
+          if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
           try {
-            const ds = await fetchDatasheetForPart(p.name, p.package || '');
+            const ds = await fetchDatasheetForPart(p.name, p.package || '', batchSignal);
+            if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
             if (ds && ds.ok && ds.best && ds.best.url) {
               p.datasheet = ds.best.url;
               updatedDatasheet++;
@@ -177,8 +187,10 @@
 
         // 3. TÌM LINK ĐẶT MUA CHÍNH XÁC & GIÁ THỰC TẾ 4 SHOP
         if (doBuy && !isBuyShopsLiveVerified(p.buyShops)) {
+          if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
           try {
-            const shops = await fetchShopLinksForPart(p.name, p.package || '');
+            const shops = await fetchShopLinksForPart(p.name, p.package || '', batchSignal);
+            if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
             if (shops && shops.isLive) {
               p.buyShops = shops;
               const bestShopUrl = getCheapestVerifiedShopUrl(shops);
@@ -191,6 +203,7 @@
             }
           } catch(e) {}
         }
+        if (!isBatchRunning || myBatchRunId !== activeBatchRunId) break;
 
         // 4. PHÂN LOẠI SÂU SUB-CATALOG CHO LOGIC & ANALOG IC
         if (doSubCat && !p.subCategory) {
@@ -210,10 +223,11 @@
         // Ghi nhật ký dòng
         const logLine = document.createElement('div');
         logLine.className = 'py-0.5 flex items-center justify-between border-b border-slate-800/60';
+        const safePName = escapeHtml(p.name);
         if (changes.length > 0) {
-          logLine.innerHTML = `<span class="font-bold text-white">${p.name}</span> <span class="text-emerald-400 font-sans">${changes.join(', ')}</span>`;
+          logLine.innerHTML = `<span class="font-bold text-white">${safePName}</span> <span class="text-emerald-400 font-sans">${escapeHtml(changes.join(', '))}</span>`;
         } else {
-          logLine.innerHTML = `<span class="text-slate-400">${p.name}</span> <span class="text-slate-500 font-sans">Không tìm thấy thêm dữ liệu</span>`;
+          logLine.innerHTML = `<span class="text-slate-400">${safePName}</span> <span class="text-slate-500 font-sans">Không tìm thấy thêm dữ liệu</span>`;
         }
         logBox.appendChild(logLine);
         logBox.scrollTop = logBox.scrollHeight;
@@ -227,6 +241,8 @@
 
         await new Promise(r => setTimeout(r, 80));
       }
+
+      if (myBatchRunId !== activeBatchRunId) return;
 
       isBatchRunning = false;
       batchCompleted = true;
@@ -374,14 +390,16 @@
       return raw.replace(/\/+$/, '');
     }
 
-    async function fetchShopLinksForPart(name, pkg = '') {
+    async function fetchShopLinksForPart(name, pkg = '', signal = null) {
       if (!name) return null;
       const baseUrl = getNormalizedScraperBaseUrl();
       if (baseUrl) {
         try {
+          const tSig = AbortSignal.timeout(15000);
+          const combSig = (signal && typeof AbortSignal.any === 'function') ? AbortSignal.any([signal, tSig]) : (signal || tSig);
           const res = await fetch(
             `${baseUrl}/api/shops?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`,
-            { signal: AbortSignal.timeout(15000) }
+            { signal: combSig }
           );
           if (res.ok) {
             const data = await res.json();
@@ -403,6 +421,7 @@
         `${baseUrl}/api/shop-price?url=${encodeURIComponent(targetUrl)}&pkg=${encodeURIComponent(pkg)}`,
         { signal: AbortSignal.timeout(12000) }
       );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     }
 
@@ -544,10 +563,10 @@
           </div>
         </div>
         ${matchedTitle ? `<p class="text-slate-200 text-xs truncate">${escapeHtmlAttr(matchedTitle)}</p>` : ''}
-        <a href="${escapeHtmlAttr(p.buyUrl)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-mono text-[11px] truncate flex items-center gap-1">
+        ${safeHttpUrl(p.buyUrl) ? `<a href="${escapeHtmlAttr(safeHttpUrl(p.buyUrl))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-mono text-[11px] truncate flex items-center gap-1">
           <span>${escapeHtmlAttr(shortUrlDisplay(p.buyUrl))}</span>
           <i data-lucide="external-link" class="w-3 h-3 shrink-0"></i>
-        </a>
+        </a>` : '<span class="text-rose-400 text-[11px]">Link không hợp lệ</span>'}
       `;
     }
 
@@ -591,7 +610,7 @@
 
     function closeBuyModal() {
       document.getElementById('buyModal').classList.add('hidden');
-      if (currentBuyModalPartId && String(currentBuyModalPartId).startsWith('__ext_')) {
+      if (currentBuyModalPartId && (String(currentBuyModalPartId).startsWith('__ext_') || currentBuyModalPartId === '__temp_form__')) {
         parts = parts.filter(x => x.id !== currentBuyModalPartId);
       }
       currentBuyModalPartId = null;
@@ -787,11 +806,11 @@
             <button type="button" onclick="selectShopAsPrimaryBuyUrl('${cfg.key}')" class="px-2.5 py-2 rounded-lg text-[11px] font-medium transition border ${isPrimary ? 'bg-emerald-600/25 border-emerald-500/60 text-emerald-300' : 'bg-slate-900 hover:bg-slate-700 border-slate-600 text-slate-200'}" title="Lưu link & giá này làm link đặt mua chính">
               ${isPrimary ? '✓ Link chính' : 'Chọn link'}
             </button>` : ''}
-            <a href="${escapeHtmlAttr(item.url)}" target="_blank" rel="noopener noreferrer"
+            ${safeHttpUrl(item.url) ? `<a href="${escapeHtmlAttr(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer"
                class="px-3 py-2 rounded-lg ${openBtnClass} font-semibold text-xs transition flex items-center gap-1.5 shadow-md">
               <span>${openBtnLabel}</span>
               <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-            </a>
+            </a>` : ''}
           </div>
         </div>
         `;

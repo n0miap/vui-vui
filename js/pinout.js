@@ -46,13 +46,13 @@
           pinoutAdded = true;
         }
         if (badge) {
-          badge.innerHTML = `<i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Tự nhận diện: ${local.desc}${pinoutAdded ? ' • Đã gắn ảnh Pinout ✓' : ''}</span>`;
+          badge.innerHTML = `<i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Tự nhận diện: ${escapeHtml(local.desc)}${pinoutAdded ? ' • Đã gắn ảnh Pinout ✓' : ''}</span>`;
           badge.classList.remove('hidden');
           lucide.createIcons();
         }
       } else {
         if (badge) {
-          badge.innerHTML = `<i data-lucide="info" class="w-3.5 h-3.5 text-cyan-400"></i> <span>Chưa có trong DB. <button type="button" onclick="openKnowledgeModal('${(rawName).replace(/'/g, "\\'")}')" class="text-cyan-300 underline font-semibold hover:text-white">+ Tự thêm mô tả</button> <span class="text-slate-500">hoặc</span> <button type="button" onclick="askAiForDesc(true)" class="text-emerald-300 underline font-semibold hover:text-white">Dùng AI</button></span>`;
+          badge.innerHTML = `<i data-lucide="info" class="w-3.5 h-3.5 text-cyan-400"></i> <span>Chưa có trong DB. <button type="button" data-name="${escapeHtml(rawName)}" onclick="openKnowledgeModal(this.dataset.name)" class="text-cyan-300 underline font-semibold hover:text-white">+ Tự thêm mô tả</button> <span class="text-slate-500">hoặc</span> <button type="button" onclick="askAiForDesc(true)" class="text-emerald-300 underline font-semibold hover:text-white">Dùng AI</button></span>`;
           badge.classList.remove('hidden');
           if (window.lucide) lucide.createIcons();
         }
@@ -143,7 +143,7 @@
           autoFetchPinout(true);
         }
         if (badge) {
-          badge.innerHTML = `<i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Tự điền: ${local.desc}${pinoutAdded ? ' • Đã gắn ảnh Pinout ✓' : ''}</span>`;
+          badge.innerHTML = `<i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Tự điền: ${escapeHtml(local.desc)}${pinoutAdded ? ' • Đã gắn ảnh Pinout ✓' : ''}</span>`;
           badge.classList.remove('hidden');
           lucide.createIcons();
         }
@@ -155,7 +155,7 @@
         await askAiForDesc(manualClick);
       } else {
         if (badge) {
-          badge.innerHTML = `<i data-lucide="info" class="w-3.5 h-3.5 text-amber-400"></i> <span>Chưa tìm thấy mô tả trong database. <button type="button" onclick="openKnowledgeModal('${(rawName).replace(/'/g, "\\'")}')" class="text-cyan-300 underline font-semibold hover:text-white">+ Tự thêm mô tả</button></span>`;
+          badge.innerHTML = `<i data-lucide="info" class="w-3.5 h-3.5 text-amber-400"></i> <span>Chưa tìm thấy mô tả trong database. <button type="button" data-name="${escapeHtml(rawName)}" onclick="openKnowledgeModal(this.dataset.name)" class="text-cyan-300 underline font-semibold hover:text-white">+ Tự thêm mô tả</button></span>`;
           badge.classList.remove('hidden');
           if (window.lucide) lucide.createIcons();
         }
@@ -180,27 +180,30 @@
       if (fallback) fallback.classList.add('hidden');
       if (img) { img.classList.remove('hidden'); delete img.dataset.retried; }
 
-      if (p.pinout) {
-        const cleanUrl = p.pinout.trim().replace(/ /g, '%20');
-        img.src = cleanUrl;
+      const safePinout = safeHttpUrl(p.pinout ? p.pinout.trim().replace(/ /g, '%20') : '');
+      if (safePinout) {
+        img.src = safePinout;
         imgContainer.classList.remove('hidden');
         noImg.classList.add('hidden');
         const directLink = document.getElementById('pinoutDirectLink');
-        if (directLink) directLink.href = cleanUrl;
+        if (directLink) directLink.href = safePinout;
         const editBtn = document.getElementById('pinoutEditBtn');
         if (editBtn) editBtn.onclick = () => { closePinoutModal(); openPartModal(p.id); };
       } else {
+        img.src = '';
         imgContainer.classList.add('hidden');
         noImg.classList.remove('hidden');
         document.getElementById('googlePinoutLink').href = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(p.name + ' pinout')}`;
       }
 
+      const safeDs = safeHttpUrl(p.datasheet);
+      const safeId = escapeHtml(p.id);
       const actions = document.getElementById('pinoutActionLinks');
       actions.innerHTML = `
-        ${p.datasheet
-          ? `<a href="${p.datasheet}" target="_blank" rel="noopener noreferrer" class="flex-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="file-text" class="w-4 h-4"></i> Mở Datasheet PDF</a>`
-          : `<button type="button" id="btnPinoutModalAutoDs" onclick="autoFetchDatasheetForPart('${p.id}')" class="flex-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition"><i data-lucide="sparkles" class="w-4 h-4"></i> Auto tìm Datasheet PDF</button>`}
-        <button type="button" id="btnPinoutModalRefetchImg" onclick="refetchPinoutImgForPart('${p.id}')" class="px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition" title="Cào lại ảnh Pinout chuẩn từ server">
+        ${safeDs
+          ? `<a href="${escapeHtml(safeDs)}" target="_blank" rel="noopener noreferrer" class="flex-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="file-text" class="w-4 h-4"></i> Mở Datasheet PDF</a>`
+          : `<button type="button" id="btnPinoutModalAutoDs" onclick="autoFetchDatasheetForPart('${safeId}')" class="flex-1 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition"><i data-lucide="sparkles" class="w-4 h-4"></i> Auto tìm Datasheet PDF</button>`}
+        <button type="button" id="btnPinoutModalRefetchImg" onclick="refetchPinoutImgForPart('${safeId}')" class="px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition" title="Cào lại ảnh Pinout chuẩn từ server">
           <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Quét lại ảnh
         </button>
         <a href="https://www.google.com/search?q=${encodeURIComponent(p.name + ' datasheet pdf')}" target="_blank" rel="noopener noreferrer" class="px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="search" class="w-4 h-4"></i> Google PDF</a>
@@ -228,16 +231,18 @@
           if (res.ok) {
             const items = await res.json();
             if (Array.isArray(items) && items.length > 0) {
-              const newUrl = items[0].link;
-              img.src = newUrl;
-              const curPart = parts.find(x => x.name.toLowerCase() === partName.toLowerCase());
-              if (curPart) {
-                curPart.pinout = newUrl;
-                saveData();
+              const newUrl = safeHttpUrl(items[0].link);
+              if (newUrl) {
+                img.src = newUrl;
+                const curPart = parts.find(x => x.name.toLowerCase() === partName.toLowerCase());
+                if (curPart) {
+                  curPart.pinout = newUrl;
+                  saveData();
+                }
+                const directLink = document.getElementById('pinoutDirectLink');
+                if (directLink) directLink.href = newUrl;
+                return;
               }
-              const directLink = document.getElementById('pinoutDirectLink');
-              if (directLink) directLink.href = newUrl;
-              return;
             }
           }
         } catch (e) {
@@ -386,7 +391,15 @@
       return hay.includes(clean) || (compact && hayCompact.includes(compact)) || (noPrefix.length >= 4 && hayCompact.includes(noPrefix));
     }
 
-    async function fetchPinoutImageForPart(name, pkg = '') {
+    function _mergeFetchSignal(extSignal, timeoutMs) {
+      const tSig = AbortSignal.timeout(timeoutMs);
+      if (extSignal && typeof AbortSignal.any === 'function') {
+        return AbortSignal.any([extSignal, tSig]);
+      }
+      return extSignal || tSig;
+    }
+
+    async function fetchPinoutImageForPart(name, pkg = '', signal = null) {
       if (!name) return null;
       const local = lookupComponentKnowledge(name);
       if (local && local.pinout) return local.pinout;
@@ -394,7 +407,7 @@
       const baseServer = String(pinoutServerUrl || '').trim().replace(/\/+$/, '');
       if (baseServer) {
         try {
-          const res = await fetch(`${baseServer}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(10000) });
+          const res = await fetch(`${baseServer}/api/pinout?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: _mergeFetchSignal(signal, 10000) });
           if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data) && data.length > 0 && data[0].link) {
@@ -471,7 +484,7 @@
       }
     }
 
-    async function fetchDatasheetForPart(name, pkg = '') {
+    async function fetchDatasheetForPart(name, pkg = '', signal = null) {
       if (!name) return { ok: false, best: null, items: [] };
       const local = lookupComponentKnowledge(name);
       if (local && local.datasheet) {
@@ -482,7 +495,7 @@
       const baseServer = String(pinoutServerUrl || '').trim().replace(/\/+$/, '');
       if (baseServer) {
         try {
-          const res = await fetch(`${baseServer}/api/datasheet?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: AbortSignal.timeout(10000) });
+          const res = await fetch(`${baseServer}/api/datasheet?name=${encodeURIComponent(name)}&pkg=${encodeURIComponent(pkg)}`, { signal: _mergeFetchSignal(signal, 10000) });
           if (res.ok) {
             const data = await res.json();
             if (data && Array.isArray(data.items) && data.items.length > 0) {
@@ -553,21 +566,24 @@
         }
         if (!silent && statusEl && list) {
           statusEl.innerHTML = `<span class="text-emerald-400 font-medium">✓ Tìm thấy ${ds.items.length} Datasheet PDF chính hãng:</span>`;
-          list.innerHTML = ds.items.map((it) => `
+          list.innerHTML = ds.items.map((it) => {
+            const safeUrl = safeHttpUrl(it.url);
+            return `
             <div class="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700/80 rounded-lg px-2 py-1.5 text-[11px]">
               <div class="min-w-0 flex-1">
-                <p class="text-slate-200 font-medium truncate" title="${(it.title || '').replace(/"/g, '&quot;')}">${it.title || it.url}</p>
-                <p class="text-[10px] text-sky-400 font-mono truncate">${it.source || ''}</p>
+                <p class="text-slate-200 font-medium truncate" title="${escapeHtml(it.title || '')}">${escapeHtml(it.title || it.url)}</p>
+                <p class="text-[10px] text-sky-400 font-mono truncate">${escapeHtml(it.source || '')}</p>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
-                <a href="${it.url}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-600 text-[10px]">Mở PDF</a>
-                <button type="button" onclick="selectDatasheetLink(${JSON.stringify(it.url).replace(/"/g, '&quot;')})" class="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[10px]">Chọn</button>
+                ${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-600 text-[10px]">Mở PDF</a>` : ''}
+                ${safeUrl ? `<button type="button" data-url="${escapeHtml(safeUrl)}" onclick="selectDatasheetLink(this.dataset.url)" class="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[10px]">Chọn</button>` : ''}
               </div>
             </div>
-          `).join('');
+          `;
+          }).join('');
         }
       } else if (!silent && statusEl && list) {
-        statusEl.innerHTML = `<span class="text-amber-400">Không tìm thấy PDF tự động cho "${name}".</span>`;
+        statusEl.innerHTML = `<span class="text-amber-400">Không tìm thấy PDF tự động cho "${escapeHtml(name)}".</span>`;
         list.innerHTML = `<p class="text-[11px] text-slate-400">Hãy bấm nút <button type="button" onclick="searchGoogle('datasheet')" class="text-sky-400 underline">Tìm PDF</button> trên Google hoặc kiểm tra URL Server/Cloudflare Worker.</p>`;
       }
 
@@ -602,14 +618,14 @@
       }
     }
 
-    async function fetchDescForPart(name) {
+    async function fetchDescForPart(name, signal = null) {
       if (!name) return null;
       const local = lookupComponentKnowledge(name);
       if (local && local.desc) return { desc: local.desc, pkg: local.pkg, cat: local.cat, datasheet: local.datasheet || '' };
 
       if (pinoutServerUrl) {
         try {
-          const sRes = await fetch(`${pinoutServerUrl}/api/desc?name=${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(2500) });
+          const sRes = await fetch(`${pinoutServerUrl}/api/desc?name=${encodeURIComponent(name)}`, { signal: _mergeFetchSignal(signal, 2500) });
           if (sRes.ok) {
             const sData = await sRes.json();
             if (sData && sData.desc) return { desc: sData.desc, pkg: '', cat: sData.source === 'wiki_vi_7400' ? 'Logic IC' : '', datasheet: sData.datasheet || '' };
@@ -695,7 +711,7 @@
 
       let items = [];
       let sourceName = '';
-
+      try {
       // 1. Thử gọi Server / Cloudflare Worker (tăng timeout 10s để đủ quét WP + Bing + Wikimedia)
       const baseServer = String(pinoutServerUrl || '').trim().replace(/\/+$/, '');
       if (baseServer) {
@@ -740,7 +756,8 @@
 
       // 3. Hiển thị ảnh
       if (items.length > 0) {
-        if (!pinoutInput.value.trim()) {
+        const curName = document.getElementById('partName')?.value?.trim() || '';
+        if (!pinoutInput.value.trim() && curName === name) {
           selectPinoutThumb(items[0].link);
           const badge = document.getElementById('descAutoBadge');
           if (badge && !badge.classList.contains('hidden') && !badge.innerHTML.includes('Pinout')) {
@@ -749,19 +766,24 @@
         }
 
         if (!silent) {
-          statusEl.innerHTML = `<span class="text-emerald-400 font-medium">✓ Tìm thấy ${items.length} ảnh (${sourceName}):</span>`;
-          thumbsList.innerHTML = items.map((item, idx) => `
-            <button type="button" onclick="selectPinoutThumb(${JSON.stringify(item.link).replace(/"/g, '&quot;')})"
+          statusEl.innerHTML = `<span class="text-emerald-400 font-medium">✓ Tìm thấy ${items.length} ảnh (${escapeHtml(sourceName)}):</span>`;
+          thumbsList.innerHTML = items.map((item, idx) => {
+            const safeLink = safeHttpUrl(item.link);
+            const safeThumb = safeHttpUrl(item.thumb || item.link);
+            if (!safeLink || !safeThumb) return '';
+            return `
+            <button type="button" data-link="${escapeHtml(safeLink)}" onclick="selectPinoutThumb(this.dataset.link)"
               class="relative group rounded-lg overflow-hidden border-2 border-slate-700 hover:border-amber-400 transition bg-white"
-              title="${item.title || 'Pinout'}">
-              <img src="${item.thumb || item.link}" alt="pinout ${idx+1}"
+              title="${escapeHtml(item.title || 'Pinout')}">
+              <img src="${escapeHtml(safeThumb)}" alt="pinout ${idx+1}"
                 class="w-full h-16 object-contain"
                 onerror="this.parentElement.style.display='none'">
               <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
                 <span class="text-[10px] text-white font-bold">Chọn</span>
               </div>
             </button>
-          `).join('');
+          `;
+          }).join('');
         }
       } else if (!silent) {
         statusEl.innerHTML = `<span class="text-amber-400">Chưa tìm thấy ảnh tự động:</span>`;
@@ -771,11 +793,12 @@
           2. <b>Dán trực tiếp (Ctrl + V):</b> Bấm nút <i>"Google"</i> kế bên để xem ảnh &rarr; Chuột phải <i>"Sao chép hình ảnh"</i> &rarr; Bấm vào ô Pinout rồi ấn <b>Ctrl + V</b> là ảnh tự dán vào luôn!
         </div>`;
       }
-
-      if (!silent) {
-        btn.innerHTML = '<i data-lucide="sparkles" class="w-3 h-3"></i> Auto tìm ảnh';
-        btn.disabled = false;
-        lucide.createIcons();
+      } finally {
+        if (!silent && btn) {
+          btn.innerHTML = '<i data-lucide="sparkles" class="w-3 h-3"></i> Auto tìm ảnh';
+          btn.disabled = false;
+          if (window.lucide) lucide.createIcons();
+        }
       }
     }
 
@@ -854,6 +877,7 @@
           if (item.type.indexOf('image') !== -1) {
             e.preventDefault();
             const blob = item.getAsFile();
+            if (!blob) continue;
             const reader = new FileReader();
             reader.onload = async (event) => {
               const compressedUrl = await compressPastedImageDataUrl(event.target.result);

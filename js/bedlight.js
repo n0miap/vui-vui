@@ -914,6 +914,12 @@ function startBedlightRealtime() {
   const mode = getBedlightTransportMode();
   const base = getBedlightApiBase();
 
+  blLogsTimer = setInterval(() => {
+    if (!document.hidden && blCurrentApp === 'bedlight' && blSubTab === 4 && blLogHoverIdx === -1) {
+      blLoadLogs();
+    }
+  }, 60000);
+
   if (mode === 'direct') {
     try {
       blWs = new WebSocket(`ws://${window.location.hostname}:81/`);
@@ -1005,12 +1011,6 @@ function startBedlightRealtime() {
   blPollTimer = setInterval(() => {
     if (blCurrentApp === 'bedlight') blRefreshStatus(false);
   }, 12000);
-  if (blLogsTimer) clearInterval(blLogsTimer);
-  blLogsTimer = setInterval(() => {
-    if (!document.hidden && blCurrentApp === 'bedlight' && blSubTab === 4 && blLogHoverIdx === -1) {
-      blLoadLogs();
-    }
-  }, 60000);
 }
 
 function stopBedlightRealtime(stopHeader = false) {

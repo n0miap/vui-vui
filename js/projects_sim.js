@@ -84,8 +84,11 @@ if (typeof document !== 'undefined' && !_phVisibilityBound) {
       _phAnalogWasRunning = !!(_phAnalogSim && _phAnalogSim.running);
       phStopSimLoop();
     } else if (_phAnalogWasRunning && typeof phSubTab !== 'undefined' && phSubTab === 'sim' && phSimSubMode === 'arch' && typeof phActiveProjectId !== 'undefined' && phActiveProjectId === 'analog_comp') {
-      _phAnalogWasRunning = false;
-      phStartAnalogLoop();
+      const view = document.getElementById('projectsAppView');
+      if (!view || !view.classList.contains('hidden')) {
+        _phAnalogWasRunning = false;
+        phStartAnalogLoop();
+      }
     }
   });
 }

@@ -179,7 +179,7 @@ function populateKdbCategorySelect() {
 
   // Form Category Select
   const currentVal = select.value;
-  select.innerHTML = currentCats.map(c => `<option value="${c}">${c}</option>`).join('');
+  select.innerHTML = currentCats.map(c => `<option value="${escapeHtmlKdb(c)}">${escapeHtmlKdb(c)}</option>`).join('');
   if (currentVal && currentCats.includes(currentVal)) {
     select.value = currentVal;
   }
@@ -188,7 +188,7 @@ function populateKdbCategorySelect() {
   if (filterSelect) {
     const prevFilter = filterSelect.value || 'all';
     filterSelect.innerHTML = `<option value="all">Tất cả danh mục (${currentCats.length})</option>` +
-      currentCats.map(c => `<option value="${c}">${c}</option>`).join('');
+      currentCats.map(c => `<option value="${escapeHtmlKdb(c)}">${escapeHtmlKdb(c)}</option>`).join('');
     if (prevFilter) filterSelect.value = prevFilter;
   }
 }
@@ -367,10 +367,10 @@ function renderKnowledgeList() {
           <p class="text-xs text-slate-300 leading-relaxed mb-2 line-clamp-3" title="${safeDesc}">${safeDesc}</p>
 
           <!-- Ảnh sơ đồ chân (nếu có) -->
-          ${safePinout ? `
+          ${safeHttpUrl(item.pinout) ? `
             <div class="flex items-center gap-1.5 text-[10px] text-cyan-400 mb-2">
               <i data-lucide="image" class="w-3 h-3 text-cyan-400 shrink-0"></i>
-              <a href="${safePinout}" target="_blank" rel="noopener noreferrer" class="hover:underline truncate max-w-[240px]">
+              <a href="${escapeHtmlKdb(safeHttpUrl(item.pinout))}" target="_blank" rel="noopener noreferrer" class="hover:underline truncate max-w-[240px]">
                 Xem sơ đồ chân (Pinout)
               </a>
             </div>
@@ -512,8 +512,8 @@ function editKnowledgeItem(targetName, isOverride = false) {
 
   if (titleEl) {
     titleEl.innerHTML = isOverride 
-      ? `✏️ Tùy chỉnh & Ghi đè mô tả hệ thống: <b class="text-cyan-300 font-mono">${item.name}</b>`
-      : `✏️ Chỉnh sửa mô tả đã lưu: <b class="text-amber-300 font-mono">${item.name}</b>`;
+      ? `✏️ Tùy chỉnh &amp; Ghi đè mô tả hệ thống: <b class="text-cyan-300 font-mono">${escapeHtmlKdb(item.name)}</b>`
+      : `✏️ Chỉnh sửa mô tả đã lưu: <b class="text-amber-300 font-mono">${escapeHtmlKdb(item.name)}</b>`;
   }
   if (submitBtn) {
     submitBtn.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5"></i> Cập nhật mô tả`;
@@ -696,7 +696,7 @@ function showKdbToast(msg, type = 'info') {
   }
 
   toast.className = `fixed bottom-6 right-6 z-[60] flex items-center gap-2 px-4 py-2.5 rounded-xl border shadow-xl text-xs font-medium transition-all duration-300 transform translate-y-0 opacity-100 ${borderCol}`;
-  toast.innerHTML = `<i data-lucide="${icon}" class="w-4 h-4 shrink-0"></i> <span>${msg}</span>`;
+  toast.innerHTML = `<i data-lucide="${icon}" class="w-4 h-4 shrink-0"></i> <span>${escapeHtmlKdb(msg)}</span>`;
 
   if (window.lucide) lucide.createIcons();
 

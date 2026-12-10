@@ -7,7 +7,10 @@
     let _eeCloudSavePending = false;
 
     async function saveData() {
-      localStorage.setItem('ee_inventory_parts', JSON.stringify(parts));
+      const persistedParts = Array.isArray(parts)
+        ? parts.filter((x) => x && !String(x.id || '').startsWith('__ext_') && x.id !== '__temp_form__')
+        : [];
+      localStorage.setItem('ee_inventory_parts', JSON.stringify(persistedParts));
       localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
       localStorage.setItem('ee_inventory_categories', JSON.stringify(categories));
       localStorage.setItem('ee_inventory_projects', JSON.stringify(projects));
@@ -26,11 +29,12 @@
             _eeCloudSavePending = false;
             updateSyncBadge('syncing');
             const sess = window.eeAuthSession;
+            const updatedAtIso = new Date().toISOString();
             const plainVault = {
               version: 3,
-              updatedAt: new Date().toISOString(),
+              updatedAt: updatedAtIso,
               boxes,
-              parts,
+              parts: persistedParts,
               categories,
               projects,
               projectWorkspaceState: (typeof projectWorkspaceState !== 'undefined' && projectWorkspaceState) ? projectWorkspaceState : {},
@@ -42,7 +46,10 @@
               _hexToBytes(sess.macKeyHex),
               sess.saltB64
             );
-            try { localStorage.setItem(`ee_vault_cache_${sess.userId}`, JSON.stringify(encryptedEnv)); } catch (_) {}
+            try {
+              localStorage.setItem(`ee_vault_cache_${sess.userId}`, JSON.stringify(encryptedEnv));
+              localStorage.setItem('ee_vault_updated_at', updatedAtIso);
+            } catch (_) {}
 
             const vaultUrl = getCurrentVaultUrl();
             const res = await fetch(vaultUrl, {
@@ -98,7 +105,8 @@
         if (typeof isAuthenticated === 'function' && isAuthenticated()) {
           const vaultUrl = getCurrentVaultUrl();
           const res = await fetch(vaultUrl, { cache: 'no-store' });
-          const env = res.ok ? await res.json() : null;
+          if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+          const env = await res.json();
           if (env && env.ct) {
             const sess = window.eeAuthSession;
             const data = await decryptVaultJson(
@@ -109,8 +117,11 @@
             try { localStorage.setItem(`ee_vault_cache_${sess.userId}`, JSON.stringify(env)); } catch (_) {}
 
             if (Array.isArray(data.parts)) {
-              if (silent && parts.length > 5 && data.parts.length < parts.length) {
-                console.warn(`[Vault Sync] Kho trên máy (${parts.length}) nhiều hơn Cloud (${data.parts.length}). Tự động đồng bộ lên Cloud.`);
+              const cloudMs = Date.parse(data.updatedAt || env.updatedAt || '') || 0;
+              const localMs = Date.parse(localStorage.getItem('ee_vault_updated_at') || '') || 0;
+              const localClearlyNewer = localMs > 0 && cloudMs > 0 && localMs > cloudMs + 5000;
+              if (silent && parts.length > 5 && data.parts.length < parts.length && (cloudMs === 0 || localClearlyNewer)) {
+                console.warn(`[Vault Sync] Kho trên máy (${parts.length}) mới hơn Cloud (${data.parts.length}). Tự động đồng bộ lên Cloud.`);
                 await saveData();
                 updateSyncBadge('synced');
                 return;
@@ -161,7 +172,7 @@
               alert(`Đã tải và giải mã thành công ${parts.length} linh kiện & ${boxes.length} hộp của riêng bạn!`);
             }
             return;
-          } else {
+          } else if (env === null && (parts.length > 0 || boxes.length > 0)) {
             await saveData();
             updateSyncBadge('synced');
             return;
@@ -651,20 +662,25 @@
         msgEl.textContent = `${sdInfo} • Khung hiện tại: ${curSlot} • Cloud → SD: ${cStat}`;
       }
 
+      const esc = typeof escapeHtml === 'function' ? escapeHtml : (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      const safeLanBase = (typeof safeHttpUrl === 'function' ? safeHttpUrl(lanBase) : (String(lanBase || '').startsWith('http') ? String(lanBase) : '')) || '';
+
       const renderCell = (entry, type, slotKey) => {
         if (!entry || !entry.exists) {
           return '<span class="text-[10px] text-slate-600">Chưa có</span>';
         }
-        const timeTxt = _formatBackupTimeShort(entry.savedAt) || 'Đã lưu';
-        const sizeTxt = _formatBytesShort(entry.size);
-        const partsTxt = entry.partsCount ? ` • ${entry.partsCount} LK` : '';
-        const dlUrl = `${lanBase}/api/backup/download?type=${type}&slot=${slotKey}`;
-        const actions = direct
+        const timeTxt = esc(_formatBackupTimeShort(entry.savedAt) || 'Đã lưu');
+        const sizeTxt = esc(_formatBytesShort(entry.size));
+        const partsTxt = entry.partsCount ? ` • ${Number(entry.partsCount) || 0} LK` : '';
+        const encSlot = encodeURIComponent(slotKey);
+        const dlUrl = safeLanBase ? `${safeLanBase}/api/backup/download?type=${encodeURIComponent(type)}&slot=${encSlot}` : '#';
+        const fnSlot = esc(slotKey);
+        const actions = direct && safeLanBase
           ? `<div class="flex items-center gap-1.5 mt-1">
-               <a href="${dlUrl}" download class="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-slate-100">Tải</a>
+               <a href="${esc(dlUrl)}" download class="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-slate-100">Tải</a>
                ${type === 'plain'
-                 ? `<button type="button" onclick="restoreSdPlainBackup('${slotKey}')" class="px-1.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-[10px] text-white">Khôi phục</button>`
-                 : `<button type="button" onclick="restoreSdCloudBackup('${slotKey}')" class="px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-[10px] text-white">Giải mã &amp; Khôi phục</button>`}
+                 ? `<button type="button" onclick="restoreSdPlainBackup('${fnSlot}')" class="px-1.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-[10px] text-white">Khôi phục</button>`
+                 : `<button type="button" onclick="restoreSdCloudBackup('${fnSlot}')" class="px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-[10px] text-white">Giải mã &amp; Khôi phục</button>`}
              </div>`
           : '';
         return `<div class="leading-tight">
@@ -766,8 +782,10 @@
     async function initAuthGateSdRecovery() {
       const box = document.getElementById('authSdRecoveryLanArea');
       if (!box) return;
+      const esc = typeof escapeHtml === 'function' ? escapeHtml : (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
       if (!_isLanDirectToEsp()) {
-        box.innerHTML = `<span class="text-slate-400">Đang ở HTTPS. Để tải bản giải mã dự phòng qua Wi-Fi nhà, hãy mở <a href="${_getEspLanOrigin()}" class="text-amber-300 underline font-mono">${_getEspLanOrigin()}</a> (hoặc rút thẻ microSD lấy thư mục <code>/backups/plain/</code>).</span>`;
+        const lanOrigin = esc(_getEspLanOrigin());
+        box.innerHTML = `<span class="text-slate-400">Đang ở HTTPS. Để tải bản giải mã dự phòng qua Wi-Fi nhà, hãy mở <a href="${lanOrigin}" class="text-amber-300 underline font-mono">${lanOrigin}</a> (hoặc rút thẻ microSD lấy thư mục <code>/backups/plain/</code>).</span>`;
         return;
       }
       try {
@@ -783,11 +801,11 @@
           return;
         }
         const [bestSlot, bestInfo] = entries[0];
-        const dlUrl = `${window.location.origin}/api/backup/download?type=plain&slot=${bestSlot}`;
+        const dlUrl = `${window.location.origin}/api/backup/download?type=plain&slot=${encodeURIComponent(bestSlot)}`;
         box.innerHTML = `
           <div class="flex items-center justify-between gap-2 flex-wrap">
-            <span class="text-emerald-300">Mới nhất: <b>${bestSlot}</b> (${_formatBackupTimeShort(bestInfo.savedAt)} • ${bestInfo.partsCount || '?'} LK)</span>
-            <a href="${dlUrl}" download class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px]">Tải .JSON cứu hộ</a>
+            <span class="text-emerald-300">Mới nhất: <b>${esc(bestSlot)}</b> (${esc(_formatBackupTimeShort(bestInfo.savedAt))} • ${Number(bestInfo.partsCount) || '?'} LK)</span>
+            <a href="${esc(dlUrl)}" download class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px]">Tải .JSON cứu hộ</a>
           </div>`;
       } catch (_) {}
     }

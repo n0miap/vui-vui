@@ -2,6 +2,33 @@
 // MODULE: DATA & KNOWLEDGE BASE (DỮ LIỆU GỐC & TỪ ĐIỂN LINH KIỆN)
 // =========================================================================
 
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeHttpUrl(url) {
+      const s = String(url ?? '').trim();
+      if (!s) return '';
+      if (/^https?:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) return s;
+      return '';
+    }
+
+    function safeParseLocalJson(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return (parsed === null || parsed === undefined) ? fallback : parsed;
+      } catch (_) {
+        return fallback;
+      }
+    }
+
 
     // 1. DỮ LIỆU MẪU KHỞI TẠO (HỘP NHỰA + LINH KIỆN)
     const DEFAULT_BOXES = [
@@ -104,19 +131,15 @@
       'Diode / Transistor',
       'Thụ động / Khác'
     ];
-    let categories = JSON.parse(localStorage.getItem('ee_inventory_categories')) || DEFAULT_CATEGORIES;
+    let categories = safeParseLocalJson('ee_inventory_categories', null) || DEFAULT_CATEGORIES;
     const DEFAULT_PROJECTS = [
       { id: 'proj_1', name: 'Breadboard máy tính 8-bit', note: 'Đang lắp khối ALU & thanh ghi' },
       { id: 'proj_2', name: 'Mạch Analog Lorenz', note: 'Mạch hỗn loạn Lorenz Attractor' }
     ];
-    let projects = JSON.parse(localStorage.getItem('ee_inventory_projects')) || DEFAULT_PROJECTS;
+    let projects = safeParseLocalJson('ee_inventory_projects', null) || DEFAULT_PROJECTS;
     let projectWorkspaceState = (() => {
-      try {
-        const raw = JSON.parse(localStorage.getItem('ee_project_workspace_state') || 'null');
-        return (raw && typeof raw === 'object') ? raw : {};
-      } catch (_) {
-        return {};
-      }
+      const raw = safeParseLocalJson('ee_project_workspace_state', null);
+      return (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
     })();
     let selectedInUseProject = 'all';
     let currentCategory = 'Tất cả';
@@ -126,8 +149,8 @@
     let activeHighlightSubCell = null;
 
     // Load dữ liệu (Tương thích ngược với cả bản v1.0 & v2.0)
-    let boxes = JSON.parse(localStorage.getItem('ee_inventory_boxes')) || DEFAULT_BOXES;
-    let parts = JSON.parse(localStorage.getItem('ee_inventory_parts')) || DEFAULT_PARTS;
+    let boxes = safeParseLocalJson('ee_inventory_boxes', null) || DEFAULT_BOXES;
+    let parts = safeParseLocalJson('ee_inventory_parts', null) || DEFAULT_PARTS;
     const DEFAULT_CLOUD_URL = 'https://nomiap-fe6e5-default-rtdb.asia-southeast1.firebasedatabase.app/ee_lab_v2.json';
     let cloudUrl = localStorage.getItem('ee_inventory_cloud_url') || DEFAULT_CLOUD_URL;
 
@@ -1358,10 +1381,16 @@
         }
       }
 
-      // 2. Tra cứu trong cơ sở dữ liệu mẫu EXACT_EQUIVALENT_DB
+      // 2. Tra cứu trong cơ sở dữ liệu mẫu EXACT_EQUIVALENT_DB (khớp ranh giới mã IC, tránh LM35 khớp nhầm LM358)
+      const _escIcRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       let matchedKey = null;
       for (const key in EQUIVALENT_IC_DB) {
-        if (clean.includes(key) || key.includes(clean)) {
+        if (clean === key) {
+          matchedKey = key;
+          break;
+        }
+        const tokRe = new RegExp(`(?:^|[^A-Z0-9])${_escIcRe(key)}(?:$|[^A-Z0-9]|[A-Z]{1,3}$)`, 'i');
+        if (tokRe.test(clean)) {
           matchedKey = key;
           break;
         }
@@ -1397,10 +1426,14 @@
           if (Number(p.qty || 0) <= 0) return;
 
           const pClean = p.name.toUpperCase().trim();
+          const pBase = pClean.replace(/[^A-Z0-9]/g, '');
           const isMatch = subNames.some(sn => {
             const snBase = sn.replace(/[^A-Z0-9]/g, '');
-            const pBase = pClean.replace(/[^A-Z0-9]/g, '');
-            return pBase.includes(snBase) || snBase.includes(pBase);
+            if (!snBase || !pBase) return false;
+            if (pBase === snBase) return true;
+            const snPkgRe = new RegExp(`^${snBase}[A-Z]{0,3}$`);
+            const pPkgRe = new RegExp(`^${pBase}[A-Z]{0,3}$`);
+            return snPkgRe.test(pBase) || pPkgRe.test(snBase);
           });
 
           if (isMatch && !inStockMatches.some(m => m.id === p.id)) {

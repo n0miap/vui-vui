@@ -2,22 +2,6 @@
 // MODULE: MAIN APP CONTROLLER (ĐIỀU KHIỂN CHÍNH, RENDER KHO & FORM LINH KIỆN)
 // =========================================================================
 
-    function escapeHtml(str) {
-      return String(str ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
-    function safeHttpUrl(url) {
-      const s = String(url ?? '').trim();
-      if (!s) return '';
-      if (/^https?:\/\//i.test(s) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) return s;
-      return '';
-    }
-
     function init() {
       // Đảm bảo categories là mảng hợp lệ, loại bỏ trùng lặp và bao gồm các phân loại đang có của parts
       if (!Array.isArray(categories) || categories.length === 0) {
@@ -129,8 +113,8 @@
         const active = cat === currentCategory 
           ? 'bg-slate-200 text-slate-900 border-white font-semibold' 
           : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-slate-200';
-        const escaped = cat.replace(/'/g, "\\'");
-        return `<button onclick="setCategory('${escaped}')" class="whitespace-nowrap px-3 py-1 rounded-lg text-xs border transition ${active}">${cat}</button>`;
+        const safeCat = escapeHtml(cat);
+        return `<button data-cat="${safeCat}" onclick="setCategory(this.dataset.cat)" class="whitespace-nowrap px-3 py-1 rounded-lg text-xs border transition ${active}">${safeCat}</button>`;
       }).join('');
 
       const manageBtn = `
@@ -190,7 +174,7 @@
         const count = parts.filter(p => p.category === cat).length;
         const isFirst = idx === 0;
         const isLast = idx === categories.length - 1;
-        const escaped = cat.replace(/'/g, "\\'");
+        const safeCat = escapeHtml(cat);
 
         return `
         <div class="p-2.5 rounded-xl border border-slate-800 bg-slate-800/60 hover:border-slate-700 transition flex items-center justify-between gap-2">
@@ -206,7 +190,7 @@
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="font-bold text-xs text-white truncate">${cat}</span>
+                <span class="font-bold text-xs text-white truncate">${safeCat}</span>
                 <span class="text-[10px] font-mono px-1.5 py-0.2 rounded ${count > 0 ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-slate-900 text-slate-500'}">
                   ${count} linh kiện
                 </span>
@@ -215,13 +199,13 @@
           </div>
 
           <div class="flex items-center gap-1 shrink-0">
-            <button onclick="openSplitCategory('${escaped}')" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-medium transition flex items-center gap-1" title="Tách các linh kiện trong nhóm này sang nhóm khác">
+            <button data-cat="${safeCat}" onclick="openSplitCategory(this.dataset.cat)" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-medium transition flex items-center gap-1" title="Tách các linh kiện trong nhóm này sang nhóm khác">
               <i data-lucide="scissors" class="w-3 h-3"></i> Tách bớt
             </button>
-            <button onclick="renameCategory('${escaped}')" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-white transition" title="Đổi tên phân loại này">
+            <button data-cat="${safeCat}" onclick="renameCategory(this.dataset.cat)" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-white transition" title="Đổi tên phân loại này">
               <i data-lucide="edit-2" class="w-3.5 h-3.5"></i>
             </button>
-            <button onclick="deleteCategory('${escaped}')" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-rose-400 transition" title="Xóa phân loại này">
+            <button data-cat="${safeCat}" onclick="deleteCategory(this.dataset.cat)" class="p-1.5 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-rose-400 transition" title="Xóa phân loại này">
               <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
             </button>
           </div>
@@ -332,7 +316,7 @@
       
       const targetSelect = document.getElementById('splitTargetCatSelect');
       const otherCats = categories.filter(c => c !== sourceCat);
-      targetSelect.innerHTML = otherCats.map(c => `<option value="${c}">${c}</option>`).join('') +
+      targetSelect.innerHTML = otherCats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('') +
         `<option value="__NEW__">+ Tạo nhóm phân loại mới...</option>`;
       document.getElementById('splitTargetCatNew').value = '';
 
@@ -340,16 +324,16 @@
       const listEl = document.getElementById('splitPartsList');
 
       if (catParts.length === 0) {
-        listEl.innerHTML = `<p class="text-xs text-slate-500 py-3 text-center">Nhóm "${sourceCat}" hiện không có linh kiện nào.</p>`;
+        listEl.innerHTML = `<p class="text-xs text-slate-500 py-3 text-center">Nhóm "${escapeHtml(sourceCat)}" hiện không có linh kiện nào.</p>`;
       } else {
         listEl.innerHTML = catParts.map(p => `
           <label class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-800 text-xs text-slate-200 cursor-pointer border border-transparent hover:border-slate-700 transition">
             <div class="flex items-center gap-2 min-w-0">
-              <input type="checkbox" name="splitPartItem" value="${p.id}" class="w-4 h-4 rounded border-slate-700 text-amber-500 focus:ring-amber-500 bg-slate-900 cursor-pointer shrink-0">
-              <span class="font-bold text-white">${p.name}</span>
-              <span class="text-slate-400 text-[11px] truncate">(${p.desc || p.package || 'Không mô tả'})</span>
+              <input type="checkbox" name="splitPartItem" value="${escapeHtml(p.id)}" class="w-4 h-4 rounded border-slate-700 text-amber-500 focus:ring-amber-500 bg-slate-900 cursor-pointer shrink-0">
+              <span class="font-bold text-white">${escapeHtml(p.name)}</span>
+              <span class="text-slate-400 text-[11px] truncate">(${escapeHtml(p.desc || p.package || 'Không mô tả')})</span>
             </div>
-            <span class="text-[10px] font-mono text-emerald-400 shrink-0 ml-2">x${p.qty}</span>
+            <span class="text-[10px] font-mono text-emerald-400 shrink-0 ml-2">x${Number(p.qty) || 0}</span>
           </label>
         `).join('');
       }
@@ -438,9 +422,9 @@
       const matched = findCategoryMatch(target);
       if (matched && categories.includes(matched)) target = matched;
 
-      let opts = categories.map(cat => `<option value="${cat}" ${cat === target ? 'selected' : ''}>${cat}</option>`).join('');
+      let opts = categories.map(cat => `<option value="${escapeHtml(cat)}" ${cat === target ? 'selected' : ''}>${escapeHtml(cat)}</option>`).join('');
       if (target && !categories.includes(target)) {
-        opts = `<option value="${target}" selected>${target}</option>` + opts;
+        opts = `<option value="${escapeHtml(target)}" selected>${escapeHtml(target)}</option>` + opts;
       }
       sel.innerHTML = opts;
     }
@@ -771,6 +755,7 @@
       const btnDel = document.getElementById('btnDeletePart');
       if (id) {
         const p = parts.find(x => x.id === id);
+        if (!p) return;
         document.getElementById('modalFormTitle').innerText = 'Chỉnh Sửa Linh Kiện';
         document.getElementById('partId').value = p.id;
         document.getElementById('partName').value = p.name;
@@ -995,17 +980,17 @@
         { id: 'bomModal', close: typeof closeBomModal === 'function' ? closeBomModal : null },
         { id: 'buyModal', close: typeof closeBuyModal === 'function' ? closeBuyModal : null },
         { id: 'replaceModal', close: typeof closeReplaceModal === 'function' ? closeReplaceModal : null },
-        { id: 'achievement74Modal', close: typeof close74AchievementModal === 'function' ? close74AchievementModal : null },
-        { id: 'knowledgeModal', close: typeof closeKnowledgeModal === 'function' ? closeKnowledgeModal : null },
-        { id: 'analogGuideModal', close: typeof closeAnalogGuideModal === 'function' ? closeAnalogGuideModal : null },
-        { id: 'partModal', close: typeof closePartModal === 'function' ? closePartModal : null },
         { id: 'pinoutModal', close: typeof closePinoutModal === 'function' ? closePinoutModal : null },
-        { id: 'batchEnrichModal', close: typeof closeBatchEnrichModal === 'function' ? closeBatchEnrichModal : null },
-        { id: 'settingsModal', close: typeof closeSettingsModal === 'function' ? closeSettingsModal : null },
-        { id: 'accountModal', close: typeof closeAccountModal === 'function' ? closeAccountModal : null },
+        { id: 'knowledgeModal', close: typeof closeKnowledgeModal === 'function' ? closeKnowledgeModal : null },
         { id: 'categoriesModal', close: typeof closeCategoriesModal === 'function' ? closeCategoriesModal : null },
+        { id: 'boxesModal', close: typeof closeBoxesModal === 'function' ? closeBoxesModal : null },
         { id: 'projectsModal', close: typeof closeProjectsModal === 'function' ? closeProjectsModal : null },
-        { id: 'boxesModal', close: typeof closeBoxesModal === 'function' ? closeBoxesModal : null }
+        { id: 'achievement74Modal', close: typeof close74AchievementModal === 'function' ? close74AchievementModal : null },
+        { id: 'analogGuideModal', close: typeof closeAnalogGuideModal === 'function' ? closeAnalogGuideModal : null },
+        { id: 'batchEnrichModal', close: typeof closeBatchEnrichModal === 'function' ? closeBatchEnrichModal : null },
+        { id: 'partModal', close: typeof closePartModal === 'function' ? closePartModal : null },
+        { id: 'settingsModal', close: typeof closeSettingsModal === 'function' ? closeSettingsModal : null },
+        { id: 'accountModal', close: typeof closeAccountModal === 'function' ? closeAccountModal : null }
       ];
 
       for (const m of modalCloseList) {

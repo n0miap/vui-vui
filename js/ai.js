@@ -193,14 +193,7 @@ async function deleteFromAiCache(rawName) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: key }),
         signal: AbortSignal.timeout(5000)
-      }).catch(() => {
-        // Fallback lưu toàn bộ dictionary cache
-        fetch(`${serverUrl}/api/ai/cache/save`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cache: _aiRuntimeCache })
-        }).catch(() => {});
-      });
+      }).catch(() => {});
     } catch(err) {}
   }
 
@@ -933,23 +926,23 @@ async function testGeminiConnection() {
 
   if (testBox) {
     if (result.ok) {
-      const rotateNote = result.rotatedFrom ? ` <span class="text-amber-300 font-mono text-[10px]">(Đã tự xoay từ ${result.rotatedFrom} do 429)</span>` : '';
+      const rotateNote = result.rotatedFrom ? ` <span class="text-amber-300 font-mono text-[10px]">(Đã tự xoay từ ${escapeHtml(result.rotatedFrom)} do 429)</span>` : '';
       testBox.innerHTML = `
         <div class="text-emerald-400 font-semibold mb-1 flex items-center gap-1 flex-wrap">
-          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> Thành công! (${result.modelUsed})${rotateNote}
+          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> Thành công! (${escapeHtml(result.modelUsed)})${rotateNote}
         </div>
         <div class="text-[11px] text-slate-300">
-          • <b>Mô tả:</b> ${result.desc}<br>
-          • <b>Package:</b> ${result.pkg}<br>
-          • <b>Phân loại:</b> ${result.category} &gt; ${result.subCategory || 'N/A'}
+          • <b>Mô tả:</b> ${escapeHtml(result.desc)}<br>
+          • <b>Package:</b> ${escapeHtml(result.pkg)}<br>
+          • <b>Phân loại:</b> ${escapeHtml(result.category)} &gt; ${escapeHtml(result.subCategory || 'N/A')}
         </div>
       `;
     } else {
       testBox.innerHTML = `
         <div class="text-rose-400 font-semibold mb-1 flex items-center gap-1">
-          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-rose-400"></i> Lỗi Gemini (${model}):
+          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-rose-400"></i> Lỗi Gemini (${escapeHtml(model)}):
         </div>
-        <div class="text-[11px] text-rose-300">${result.message}</div>
+        <div class="text-[11px] text-rose-300">${escapeHtml(result.message)}</div>
       `;
     }
     if (window.lucide) lucide.createIcons();
@@ -1011,7 +1004,7 @@ async function checkGeminiAvailableModels() {
       if (models.length > 0) {
         const badges = models
           .slice(0, 12)
-          .map((m) => `<button type="button" onclick="setQuickGeminiModel('${m}')" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-sky-900/50 border border-sky-500/30 text-sky-300 font-mono text-[10px]">${m}</button>`)
+          .map((m) => `<button type="button" data-model="${escapeHtml(m)}" onclick="setQuickGeminiModel(this.dataset.model)" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-sky-900/50 border border-sky-500/30 text-sky-300 font-mono text-[10px]">${escapeHtml(m)}</button>`)
           .join(' ');
         testBox.innerHTML = `<div class="text-emerald-400 font-semibold mb-1">✓ Key hợp lệ! Các model text/JSON đang hoạt động (bấm để chọn):</div><div class="flex flex-wrap gap-1">${badges}</div>`;
       } else {
@@ -1020,7 +1013,7 @@ async function checkGeminiAvailableModels() {
     }
   } catch (e) {
     if (testBox) {
-      testBox.innerHTML = `<span class="text-rose-400">Không kiểm tra được model: ${e.message}</span>`;
+      testBox.innerHTML = `<span class="text-rose-400">Không kiểm tra được model: ${escapeHtml(e.message)}</span>`;
     }
   } finally {
     if (btn) btn.disabled = false;
@@ -1113,20 +1106,20 @@ async function testOpenAiConnection() {
     if (result.ok) {
       testBox.innerHTML = `
         <div class="text-emerald-400 font-semibold mb-1 flex items-center gap-1">
-          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> Thành công! (${result.modelUsed})
+          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400"></i> Thành công! (${escapeHtml(result.modelUsed)})
         </div>
         <div class="text-[11px] text-slate-300">
-          • <b>Mô tả:</b> ${result.desc}<br>
-          • <b>Package:</b> ${result.pkg}<br>
-          • <b>Phân loại:</b> ${result.category} &gt; ${result.subCategory || 'N/A'}
+          • <b>Mô tả:</b> ${escapeHtml(result.desc)}<br>
+          • <b>Package:</b> ${escapeHtml(result.pkg)}<br>
+          • <b>Phân loại:</b> ${escapeHtml(result.category)} &gt; ${escapeHtml(result.subCategory || 'N/A')}
         </div>
       `;
     } else {
       testBox.innerHTML = `
         <div class="text-rose-400 font-semibold mb-1 flex items-center gap-1">
-          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-rose-400"></i> Lỗi kết nối (${model}):
+          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-rose-400"></i> Lỗi kết nối (${escapeHtml(model)}):
         </div>
-        <div class="text-[11px] text-rose-300">${result.message}</div>
+        <div class="text-[11px] text-rose-300">${escapeHtml(result.message)}</div>
       `;
     }
     if (window.lucide) lucide.createIcons();
@@ -1184,7 +1177,7 @@ async function askAiForDesc(manualClick = true) {
     const loadingText = forceRefresh
       ? `Đang gọi ${activeLabel} viết lại mô tả mới cho "${rawName}"...`
       : (cached ? 'Đang đọc từ bộ nhớ cache...' : `${activeLabel} đang phân tích "${rawName}"...`);
-    badge.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 text-emerald-400 animate-spin"></i> <span>✨ ${loadingText}</span>`;
+    badge.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 text-emerald-400 animate-spin"></i> <span>✨ ${escapeHtml(loadingText)}</span>`;
     badge.classList.remove('hidden');
     if (window.lucide) lucide.createIcons();
   }
@@ -1198,6 +1191,11 @@ async function askAiForDesc(manualClick = true) {
       aiBtn.innerHTML = prevBtnHtml;
       if (window.lucide) lucide.createIcons();
     }
+  }
+
+  const modalEl = document.getElementById('partModal');
+  if (!modalEl || modalEl.classList.contains('hidden') || (nameInput && nameInput.value.trim() !== rawName)) {
+    return;
   }
 
   if (aiRes && aiRes.ok && aiRes.desc) {
@@ -1220,7 +1218,7 @@ async function askAiForDesc(manualClick = true) {
         ? ' [Đã viết mới]'
         : (aiRes.cached ? ' [Bộ nhớ cache - 0 token]' : '');
       const fallbackNote = aiRes.fallbackFrom ? ` [Dự phòng từ ${aiRes.fallbackFrom}]` : '';
-      badge.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i> <span>✨ AI (${aiRes.modelUsed || activeLabel}${statusTag}${fallbackNote}): <b>${rawName}</b> • ${aiRes.desc}</span>`;
+      badge.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i> <span>✨ AI (${escapeHtml((aiRes.modelUsed || activeLabel) + statusTag + fallbackNote)}): <b>${escapeHtml(rawName)}</b> • ${escapeHtml(aiRes.desc)}</span>`;
       badge.classList.remove('hidden');
       if (window.lucide) lucide.createIcons();
     }
@@ -1232,7 +1230,7 @@ async function askAiForDesc(manualClick = true) {
     }
   } else {
     if (badge) {
-      badge.innerHTML = `<i data-lucide="alert-circle" class="w-3.5 h-3.5 text-amber-400"></i> <span>${aiRes?.message || 'AI không nhận diện được mã này'}</span>`;
+      badge.innerHTML = `<i data-lucide="alert-circle" class="w-3.5 h-3.5 text-amber-400"></i> <span>${escapeHtml(aiRes?.message || 'AI không nhận diện được mã này')}</span>`;
       badge.classList.remove('hidden');
       if (window.lucide) lucide.createIcons();
     }

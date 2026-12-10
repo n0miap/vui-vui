@@ -22,15 +22,15 @@
           </div>
           <div>
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="font-bold text-white text-sm">${p.name}</span>
+              <span class="font-bold text-white text-sm">${escapeHtml(p.name)}</span>
               <span class="text-[10px] px-1.5 py-0.2 rounded font-mono ${isOut ? 'bg-rose-950 text-rose-300 border border-rose-800' : 'bg-emerald-950 text-emerald-300 border border-emerald-800'}">
-                ${isOut ? 'HẾT HÀNG TRONG HỘP' : `Còn ${p.qty} con trong hộp`}
+                ${isOut ? 'HẾT HÀNG TRONG HỘP' : `Còn ${Number(p.qty) || 0} con trong hộp`}
               </span>
             </div>
-            <p class="text-slate-400 text-[11px] mt-0.5">Vị trí: ${p.location} • Đang cắm mạch: ${p.inUse || 0} con</p>
+            <p class="text-slate-400 text-[11px] mt-0.5">Vị trí: ${escapeHtml(p.location)} • Đang cắm mạch: ${Number(p.inUse) || 0} con</p>
           </div>
         </div>
-        <button onclick="openBuyModal('${p.id}')" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs transition flex items-center gap-1 shrink-0 shadow-sm">
+        <button data-pid="${escapeHtml(p.id)}" onclick="openBuyModal(this.dataset.pid)" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs transition flex items-center gap-1 shrink-0 shadow-sm">
           <i data-lucide="shopping-bag" class="w-3.5 h-3.5"></i> Mua thêm
         </button>
       `;
@@ -69,11 +69,11 @@
               <!-- Nút hành động -->
               <div class="shrink-0 flex items-center gap-1.5">
                 ${matchInStock ? `
-                  <button onclick="closeReplaceModal(); locateInBox('${matchInStock.boxId}', '${matchInStock.cell}', '${matchInStock.subCell || ''}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition flex items-center gap-1 shadow-sm" title="Xem vị trí ô trên sơ đồ hộp">
-                    <i data-lucide="grid" class="w-3.5 h-3.5"></i> Lấy tại ${matchInStock.location}
+                  <button onclick="closeReplaceModal(); locateInBox('${escapeHtml(matchInStock.boxId)}', '${escapeHtml(matchInStock.cell)}', '${escapeHtml(matchInStock.subCell || '')}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition flex items-center gap-1 shadow-sm" title="Xem vị trí ô trên sơ đồ hộp">
+                    <i data-lucide="grid" class="w-3.5 h-3.5"></i> Lấy tại ${escapeHtml(matchInStock.location)}
                   </button>
                 ` : `
-                  <button onclick="openBuyModalForExternal('${eq.name.split('/')[0].trim()}')" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs transition flex items-center gap-1" title="Tìm mua IC thay thế này từ 4 shop">
+                  <button data-chip="${escapeHtml(eq.name.split('/')[0].trim())}" onclick="openBuyModalForExternal(this.dataset.chip)" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs transition flex items-center gap-1" title="Tìm mua IC thay thế này từ 4 shop">
                     <i data-lucide="shopping-bag" class="w-3.5 h-3.5 text-rose-400"></i> Mua
                   </button>
                 `}
@@ -1165,7 +1165,7 @@
               <div class="mt-2.5 pt-2 border-t border-slate-800/80 flex flex-col gap-1 text-[10px]">
                 ${matches.map(m => `
                   <div class="flex items-center justify-between text-slate-400 bg-slate-900/60 px-1.5 py-0.5 rounded">
-                    <span class="font-mono text-emerald-200 font-semibold truncate">${m.name}</span>
+                    <span class="font-mono text-emerald-200 font-semibold truncate">${escapeHtml(m.name)}</span>
                     <span class="text-slate-300 shrink-0 ml-1">x${Number(m.qty) + Number(m.inUse || 0)}</span>
                   </div>
                 `).join('')}
@@ -1198,10 +1198,10 @@
             <div class="mt-3 pt-2 border-t border-slate-800/60 flex items-center justify-between text-[11px]">
               <span class="text-[10px] text-slate-500 font-mono">${item.pkg}</span>
               <div class="flex items-center gap-1.5">
-                <button onclick="quickAdd74ToInventory('${item.code}', '${item.name}', '${item.desc.replace(/'/g, "\\'")}', '${item.pkg}', '${item.subCat}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-300 text-[10px] font-medium transition flex items-center gap-1" title="Thêm linh kiện này vào kho">
+                <button data-code="${escapeHtml(item.code)}" data-name="${escapeHtml(item.name)}" data-desc="${escapeHtml(item.desc)}" data-pkg="${escapeHtml(item.pkg)}" data-sub="${escapeHtml(item.subCat)}" onclick="quickAdd74ToInventory(this.dataset.code, this.dataset.name, this.dataset.desc, this.dataset.pkg, this.dataset.sub)" class="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-300 text-[10px] font-medium transition flex items-center gap-1" title="Thêm linh kiện này vào kho">
                   <i data-lucide="plus" class="w-3 h-3"></i> Thêm
                 </button>
-                <button onclick="openBuyModalForExternal('${item.name}')" class="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[10px] font-medium transition flex items-center gap-1" title="Tìm mua từ 4 shop">
+                <button data-name="${escapeHtml(item.name)}" onclick="openBuyModalForExternal(this.dataset.name)" class="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[10px] font-medium transition flex items-center gap-1" title="Tìm mua từ 4 shop">
                   <i data-lucide="shopping-bag" class="w-3 h-3 text-rose-400"></i> Mua
                 </button>
               </div>

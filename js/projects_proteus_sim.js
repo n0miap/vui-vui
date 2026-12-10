@@ -1515,6 +1515,14 @@ function phProteusToolbarAction(action) {
     } else {
       c.autoClk = true;
       _phProteusClkTimer = setInterval(() => {
+        if (document.hidden) return;
+        const protView = document.getElementById('proteusAppView');
+        const inStandalone = (typeof blCurrentApp !== 'undefined' && blCurrentApp === 'proteus')
+          && (!protView || !protView.classList || !protView.classList.contains('hidden'));
+        const projView = document.getElementById('projectsAppView');
+        const inLegacySim = (typeof blCurrentApp !== 'undefined' && blCurrentApp === 'projects')
+          && (!projView || !projView.classList || !projView.classList.contains('hidden'));
+        if (typeof blCurrentApp !== 'undefined' && !inStandalone && !inLegacySim) return;
         const cur = phProteusGetCircuit();
         if (!cur.autoClk) { phProteusStopAutoClock(); return; }
         if (_phProteusDrag || _phProteusWireDrag || _phProteusPan || _phProteusMarquee) return;

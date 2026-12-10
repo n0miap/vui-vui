@@ -535,8 +535,11 @@ function applyDecodedVaultToMemory(vaultData) {
   localStorage.setItem('ee_inventory_boxes', JSON.stringify(boxes));
   localStorage.setItem('ee_inventory_categories', JSON.stringify(categories));
   localStorage.setItem('ee_inventory_projects', JSON.stringify(projects));
+  if (vaultData.updatedAt) {
+    try { localStorage.setItem('ee_vault_updated_at', String(vaultData.updatedAt)); } catch (_) {}
+  }
 
-  if (vaultData.secrets) applyUserSecretsFromVault(vaultData.secrets);
+  applyUserSecretsFromVault(vaultData.secrets || {});
 }
 
 // ================= 3. UI ROLE & AUTH OVERLAY HELPERS =================
@@ -661,13 +664,26 @@ async function initAuthGate() {
         window.eeAuthSession.role = acc.role || saved.role || 'member';
         window.eeAuthSession.displayName = acc.displayName || saved.displayName;
         const vaultRes = await fetch(getCurrentVaultUrl(), { cache: 'no-store' });
-        const env = vaultRes.ok ? await vaultRes.json() : null;
+        if (!vaultRes.ok) throw new Error('HTTP ' + vaultRes.status);
+        const env = await vaultRes.json();
         if (env && env.ct) {
-          const dec = await decryptVaultJson(
-            env,
-            _hexToBytes(saved.encKeyHex),
-            _hexToBytes(saved.macKeyHex)
-          );
+          let dec;
+          try {
+            dec = await decryptVaultJson(
+              env,
+              _hexToBytes(saved.encKeyHex),
+              _hexToBytes(saved.macKeyHex)
+            );
+          } catch (cryptoErr) {
+            _clearSessionStorage();
+            if (typeof phProteusResetSessionCache === 'function') phProteusResetSessionCache();
+            if (overlay) overlay.classList.remove('hidden');
+            applyAuthRoleUI();
+            switchAuthTab('login');
+            setAuthError('Khóa giải mã không khớp với dữ liệu Cloud (mật khẩu có thể đã đổi). Vui lòng đăng nhập lại.');
+            if (window.lucide) lucide.createIcons();
+            return;
+          }
           applyDecodedVaultToMemory(dec);
           try { localStorage.setItem(`ee_vault_cache_${saved.userId}`, JSON.stringify(env)); } catch (_) {}
           _unlockAppAfterAuth(true);
@@ -765,13 +781,16 @@ async function _handleAuthLogin() {
 
     // Kéo vault & giải mã
     const vaultRes = await fetch(getCurrentVaultUrl(), { cache: 'no-store' });
-    const env = vaultRes.ok ? await vaultRes.json() : null;
+    if (!vaultRes.ok) throw new Error(`Không tải được kho từ Cloud (HTTP ${vaultRes.status})`);
+    const env = await vaultRes.json();
     if (env && env.ct) {
       const dec = await decryptVaultJson(env, keys.encKey, keys.macKey);
       applyDecodedVaultToMemory(dec);
       try { localStorage.setItem(`ee_vault_cache_${userId}`, JSON.stringify(env)); } catch (_) {}
-    } else {
+    } else if (env === null) {
       applyDecodedVaultToMemory({ parts: [], boxes: [], categories: [...DEFAULT_CATEGORIES], projects: [] });
+    } else {
+      throw new Error('Dữ liệu Vault trên Cloud không hợp lệ');
     }
 
     // Đồng bộ shared workerUrl nếu có
@@ -977,9 +996,21 @@ function handleAuthLogout(skipConfirm = false) {
   categories = [...DEFAULT_CATEGORIES];
   projects = [];
   if (typeof projectWorkspaceState !== 'undefined') projectWorkspaceState = {};
-  ['ee_inventory_parts', 'ee_inventory_boxes', 'ee_inventory_categories', 'ee_inventory_projects', 'ee_project_workspace_state', 'ee_inventory_auto_backup', 'ee_gemini_api_key', 'ee_openai_api_key'].forEach((k) => {
+  ['ee_inventory_parts', 'ee_inventory_boxes', 'ee_inventory_categories', 'ee_inventory_projects', 'ee_project_workspace_state', 'ee_inventory_auto_backup', 'ee_vault_updated_at', 'ee_gemini_api_key', 'ee_openai_api_key', 'ee_gemini_model', 'ee_openai_base_url', 'ee_openai_model', 'ee_bedlight_host', 'ee_bedlight_last_ip', 'ee_bedlight_home_loc', 'ee_bedlight_fav_locs', 'ee_bedlight_phone_wx_cache'].forEach((k) => {
     try { localStorage.removeItem(k); } catch (_) {}
   });
+  if (typeof BL_DEFAULT_HOME_LOC !== 'undefined' && typeof blHomeLoc !== 'undefined') {
+    blHomeLoc = Object.assign({}, BL_DEFAULT_HOME_LOC);
+  }
+  if (typeof blHomeLocOverrideUntilMs !== 'undefined') blHomeLocOverrideUntilMs = 0;
+  if (typeof blHomeWxLastAt !== 'undefined') blHomeWxLastAt = 0;
+  if (typeof blFavLocs !== 'undefined') blFavLocs = [];
+  if (typeof blFavUpdatedAt !== 'undefined') blFavUpdatedAt = 0;
+  if (typeof blFavLoadedRemote !== 'undefined') blFavLoadedRemote = false;
+  if (typeof blFavWeatherCache !== 'undefined') blFavWeatherCache = {};
+  if (typeof blPhoneLastCoords !== 'undefined') blPhoneLastCoords = null;
+  if (typeof blCachedLogs !== 'undefined') blCachedLogs = [];
+  if (typeof blCachedSessions !== 'undefined') blCachedSessions = [];
   if (typeof updateAiSettingsUI === 'function') updateAiSettingsUI();
   if (typeof phProteusResetSessionCache === 'function') phProteusResetSessionCache();
   if (typeof stopBedlightRealtime === 'function') stopBedlightRealtime(true);

@@ -475,7 +475,7 @@ function renderProjectsWorkspace() {
                 ${selectOptionsHtml}
               </select>
             </div>
-            <button type="button" onclick="openBomModal('${phEsc(st.linkedWarehouseProject).replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-xs font-medium flex items-center gap-1.5 transition">
+            <button type="button" data-project="${phEsc(st.linkedWarehouseProject)}" onclick="openBomModal(this.dataset.project)" class="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-xs font-medium flex items-center gap-1.5 transition">
               <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i> Bảng BoM Kho
             </button>
             <a href="${phEsc(phSafeUrl(bp.notionUrl))}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition">

@@ -729,8 +729,27 @@ function isPrivateOrLocalHostname(hostname = '') {
   if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
   const m100 = h.match(/^100\.(\d+)\./);
   if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true;
-  if (h === '::' || h === '::1' || h.startsWith('::ffff:') || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
+  if (h === '::' || h === '::1' || h.startsWith('::ffff:') || h.startsWith('fe80:') || (h.includes(':') && (h.startsWith('fc') || h.startsWith('fd')))) return true;
   return false;
+}
+
+async function fetchPublicNoPrivateRedirect(targetUrl, options = {}, maxHops = 3) {
+  let currentUrl = String(targetUrl || '').trim();
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const parsed = new URL(currentUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol) || isPrivateOrLocalHostname(parsed.hostname)) {
+      throw new Error('Blocked private or non-HTTP redirect target');
+    }
+    const res = await fetch(parsed.href, { ...options, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) return res;
+      currentUrl = new URL(loc, parsed.href).href;
+      continue;
+    }
+    return res;
+  }
+  throw new Error('Too many redirects');
 }
 
 function getFriendlyShopName(hostname = '') {
@@ -1215,7 +1234,7 @@ async function scrapeProductUrlPrice(targetUrl, pkg = '') {
   }
 
   try {
-    const res = await fetch(parsedUrl.href, { headers, signal: AbortSignal.timeout(7000) });
+    const res = await fetchPublicNoPrivateRedirect(parsedUrl.href, { headers, signal: AbortSignal.timeout(7000) });
     if (!res.ok) {
       return { ok: false, url: parsedUrl.href, shopName, message: `Shop trả về HTTP ${res.status}` };
     }
@@ -1476,7 +1495,7 @@ async function callOpenAiOverview(name, apiKey, baseUrl, model) {
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-  const aiRes = await fetch(`${cleanBase}/chat/completions`, {
+  const aiRes = await fetchPublicNoPrivateRedirect(`${cleanBase}/chat/completions`, {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -1574,7 +1593,7 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
-
+    try {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -1678,8 +1697,9 @@ export default {
       const data = await request.json().catch(() => ({}));
       const name = (data.name || '').trim();
       if (name) {
-        const key = name.toUpperCase();
-        await patchFirebaseAiCache(
+        const key = name.toUpperCase().replace(/[.#$\[\]\/]/g, '_');
+        if (!key) return jsonRes({ ok: false, message: 'Tên linh kiện không hợp lệ' }, 400);
+        const savedOk = await patchFirebaseAiCache(
           {
             [key]: {
               name: (data.name || key).trim(),
@@ -1694,10 +1714,17 @@ export default {
           env,
           'PATCH'
         );
+        if (!savedOk) return jsonRes({ ok: false, message: 'Không thể lưu AI cache lên Firebase' }, 502);
         return jsonRes({ ok: true, saved: key });
       }
       if (data.cache && typeof data.cache === 'object') {
-        await patchFirebaseAiCache(data.cache, env, 'PUT');
+        const adminSecret = String(env?.ADMIN_SECRET || '').trim();
+        const providedSecret = String(request.headers.get('X-Admin-Secret') || '').trim();
+        if (!adminSecret || providedSecret !== adminSecret) {
+          return jsonRes({ ok: false, message: 'Bulk overwrite yêu cầu X-Admin-Secret hợp lệ' }, 403);
+        }
+        const savedOk = await patchFirebaseAiCache(data.cache, env, 'PUT');
+        if (!savedOk) return jsonRes({ ok: false, message: 'Không thể ghi AI cache lên Firebase' }, 502);
         return jsonRes({ ok: true, count: Object.keys(data.cache).length });
       }
       return jsonRes({ ok: false, message: 'Thiếu dữ liệu cache' }, 400);
@@ -1858,5 +1885,8 @@ export default {
     }
 
     return jsonRes({ error: 'Not found' }, 404);
+    } catch (err) {
+      return jsonRes({ ok: false, error: String(err?.message || err) }, 500);
+    }
   },
 };

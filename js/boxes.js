@@ -85,22 +85,23 @@
         const countParts = parts.filter(p => p.boxId === b.id).length;
         const dividedCount = (b.dividedCells || []).length;
         const mergedCount = (b.mergedPairs || []).length;
+        const safeId = escapeHtml(b.id);
         return `
-        <div onclick="selectPreviewBox('${b.id}')" class="p-2.5 rounded-xl border cursor-pointer transition flex items-center justify-between ${isSelected ? 'bg-amber-500/15 border-amber-500/50 text-white' : 'bg-slate-800/60 border-slate-700/70 text-slate-300 hover:border-slate-600'}">
+        <div data-box-id="${safeId}" onclick="selectPreviewBox(this.dataset.boxId)" class="p-2.5 rounded-xl border cursor-pointer transition flex items-center justify-between ${isSelected ? 'bg-amber-500/15 border-amber-500/50 text-white' : 'bg-slate-800/60 border-slate-700/70 text-slate-300 hover:border-slate-600'}">
           <div>
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="font-bold text-xs">${b.name}</span>
-              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-amber-300">${b.rows}×${b.cols} (${b.rows * b.cols} ô)</span>
+              <span class="font-bold text-xs">${escapeHtml(b.name)}</span>
+              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-amber-300">${Number(b.rows)}×${Number(b.cols)} (${Number(b.rows) * Number(b.cols)} ô)</span>
               ${dividedCount > 0 ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">${dividedCount} ô chia ngăn</span>` : ''}
               ${mergedCount > 0 ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">${mergedCount} ô đôi</span>` : ''}
             </div>
-            <p class="text-[11px] text-slate-400 mt-0.5">${b.note || 'Đang chứa ' + countParts + ' mã linh kiện'}</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(b.note || 'Đang chứa ' + countParts + ' mã linh kiện')}</p>
           </div>
           <div class="flex items-center gap-1" onclick="event.stopPropagation()">
-            <button onclick="editBox('${b.id}')" class="p-1.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white" title="Sửa kích thước / tên hộp">
+            <button data-box-id="${safeId}" onclick="editBox(this.dataset.boxId)" class="p-1.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white" title="Sửa kích thước / tên hộp">
               <i data-lucide="edit-2" class="w-3.5 h-3.5"></i>
             </button>
-            <button onclick="deleteBox('${b.id}')" class="p-1.5 rounded hover:bg-slate-700 text-rose-400" title="Xóa hộp">
+            <button data-box-id="${safeId}" onclick="deleteBox(this.dataset.boxId)" class="p-1.5 rounded hover:bg-slate-700 text-rose-400" title="Xóa hộp">
               <i data-lucide="trash" class="w-3.5 h-3.5"></i>
             </button>
           </div>
@@ -172,8 +173,8 @@
                   Tách
                 </button>
               </div>
-              <button type="button" onclick="inspectCell('${box.id}', '${pairCode}')" class="text-left w-full mt-1">
-                <span class="text-[10px] font-medium truncate block ${pairParts.length ? 'text-white' : 'text-slate-500'}">${pairParts[0]?.name || 'Trống'}</span>
+              <button type="button" data-box-id="${escapeHtml(box.id)}" data-cell="${escapeHtml(pairCode)}" onclick="inspectCell(this.dataset.boxId, this.dataset.cell)" class="text-left w-full mt-1">
+                <span class="text-[10px] font-medium truncate block ${pairParts.length ? 'text-white' : 'text-slate-500'}">${escapeHtml(pairParts[0]?.name || 'Trống')}</span>
                 ${pairParts.length > 1 ? `<span class="text-[8px] text-slate-400">+${pairParts.length - 1} mã khác</span>` : ''}
               </button>
             </div>`;
@@ -217,17 +218,17 @@
                 <button type="button" onclick="inspectCell('${box.id}', '${cellCode}', '1')" class="p-1 flex-1 flex items-center justify-between text-left transition w-full ${isTargetSub1 ? 'bg-emerald-500/30 font-bold cell-highlight' : parts1.length ? 'bg-slate-800/80 hover:bg-slate-700/80 text-slate-200' : 'hover:bg-slate-800/60 text-slate-500'}">
                   <div class="flex items-center gap-1 min-w-0">
                     <span class="text-[8px] font-mono font-bold px-1 rounded bg-slate-950 text-emerald-400">1</span>
-                    <span class="text-[9px] truncate max-w-[42px] ${parts1.length ? 'text-white font-medium' : 'text-slate-500'}">${parts1[0]?.name || 'Trống'}</span>
+                    <span class="text-[9px] truncate max-w-[42px] ${parts1.length ? 'text-white font-medium' : 'text-slate-500'}">${escapeHtml(parts1[0]?.name || 'Trống')}</span>
                   </div>
                   ${parts1.length > 1 ? `<span class="text-[8px] px-1 rounded bg-slate-950 text-slate-300">+${parts1.length - 1}</span>` : ''}
                 </button>
                 <!-- Đường vách ngăn ở giữa -->
                 <div class="border-t border-dashed border-amber-500/30"></div>
                 <!-- Ngăn 2 (Sau / Phải) -->
-                <button type="button" onclick="inspectCell('${box.id}', '${cellCode}', '2')" class="p-1 flex-1 flex items-center justify-between text-left transition w-full ${isTargetSub2 ? 'bg-emerald-500/30 font-bold cell-highlight' : parts2.length ? 'bg-slate-800/80 hover:bg-slate-700/80 text-slate-200' : 'hover:bg-slate-800/60 text-slate-500'}">
+                <button type="button" onclick="inspectCell('${escapeHtml(box.id)}', '${escapeHtml(cellCode)}', '2')" class="p-1 flex-1 flex items-center justify-between text-left transition w-full ${isTargetSub2 ? 'bg-emerald-500/30 font-bold cell-highlight' : parts2.length ? 'bg-slate-800/80 hover:bg-slate-700/80 text-slate-200' : 'hover:bg-slate-800/60 text-slate-500'}">
                   <div class="flex items-center gap-1 min-w-0">
                     <span class="text-[8px] font-mono font-bold px-1 rounded bg-slate-950 text-sky-400">2</span>
-                    <span class="text-[9px] truncate max-w-[42px] ${parts2.length ? 'text-white font-medium' : 'text-slate-500'}">${parts2[0]?.name || 'Trống'}</span>
+                    <span class="text-[9px] truncate max-w-[42px] ${parts2.length ? 'text-white font-medium' : 'text-slate-500'}">${escapeHtml(parts2[0]?.name || 'Trống')}</span>
                   </div>
                   ${parts2.length > 1 ? `<span class="text-[8px] px-1 rounded bg-slate-950 text-slate-300">+${parts2.length - 1}</span>` : ''}
                 </button>
@@ -237,7 +238,7 @@
             // Ô ĐƠN CHUẨN (1 ngăn không chia)
             const cellParts = parts.filter(p => p.boxId === box.id && p.cell.toUpperCase() === cellCode);
             const isTarget = isTargetCell;
-            const firstPartName = cellParts[0] ? cellParts[0].name : 'Trống';
+            const firstPartName = cellParts[0] ? escapeHtml(cellParts[0].name) : 'Trống';
             const moreCount = cellParts.length > 1 ? `+${cellParts.length - 1}` : '';
 
             if (isQuickDivideMode) {
@@ -307,27 +308,27 @@
         panel.innerHTML = `
           <div class="flex items-center justify-between border-b border-slate-700/80 pb-2 mb-2.5 flex-wrap gap-2">
             <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-sky-300">${box.name} — Ô đôi ${pairCode}</span>
+              <span class="text-xs font-bold text-sky-300">${escapeHtml(box.name)} — Ô đôi ${escapeHtml(pairCode)}</span>
               <span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 font-medium">Ô đôi ghép ngang (Rộng 2 ô)</span>
             </div>
-            <button onclick="unmergeCells('${box.id}', '${pair[0]}')" class="text-xs text-rose-400 hover:text-rose-300 hover:underline flex items-center gap-1 transition">
-              <i data-lucide="scissors" class="w-3.5 h-3.5"></i> Tách ô đôi thành 2 ô riêng (${pair[0]} & ${pair[1]})
+            <button onclick="unmergeCells('${escapeHtml(box.id)}', '${escapeHtml(pair[0])}')" class="text-xs text-rose-400 hover:text-rose-300 hover:underline flex items-center gap-1 transition">
+              <i data-lucide="scissors" class="w-3.5 h-3.5"></i> Tách ô đôi thành 2 ô riêng (${escapeHtml(pair[0])} &amp; ${escapeHtml(pair[1])})
             </button>
           </div>
           <div class="flex flex-col gap-1.5 mt-2">
             <div class="flex items-center justify-between mb-1">
               <span class="text-xs text-slate-400">Các linh kiện cất trong ô đôi này:</span>
-              <button onclick="addPartToSpecificCell('${box.id}', '${pairCode}')" class="text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded-lg font-medium transition flex items-center gap-1">
+              <button onclick="addPartToSpecificCell('${escapeHtml(box.id)}', '${escapeHtml(pairCode)}')" class="text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded-lg font-medium transition flex items-center gap-1">
                 <i data-lucide="plus" class="w-3.5 h-3.5"></i> Bỏ linh kiện vào ô đôi
               </button>
             </div>
             ${pairParts.length === 0 ? '<p class="text-xs text-slate-500 py-2">Ô đôi này hiện đang trống.</p>' : pairParts.map(p => `
               <div class="flex items-center justify-between bg-slate-800/90 px-2.5 py-1.5 rounded-lg text-xs">
                 <div>
-                  <span class="font-bold text-white">${p.name}</span>
-                  <span class="text-slate-400 ml-1">(${p.desc || p.category})</span>
+                  <span class="font-bold text-white">${escapeHtml(p.name)}</span>
+                  <span class="text-slate-400 ml-1">(${escapeHtml(p.desc || p.category)})</span>
                 </div>
-                <span class="font-mono font-bold text-emerald-400">Trong hộp: ${p.qty}</span>
+                <span class="font-mono font-bold text-emerald-400">Trong hộp: ${Number(p.qty) || 0}</span>
               </div>
             `).join('')}
           </div>
@@ -345,7 +346,7 @@
         panel.innerHTML = `
           <div class="flex items-center justify-between border-b border-slate-700/80 pb-2 mb-2.5 flex-wrap gap-2">
             <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-amber-300">${box.name} — Ô ${upperCode}</span>
+              <span class="text-xs font-bold text-amber-300">${escapeHtml(box.name)} — Ô ${escapeHtml(upperCode)}</span>
               <span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-medium">Đang chia 2 ngăn</span>
             </div>
             <button onclick="toggleDivideCell('${box.id}', '${upperCode}')" class="text-xs text-rose-400 hover:text-rose-300 hover:underline flex items-center gap-1 transition">
@@ -370,10 +371,10 @@
                     ${parts1.map(p => `
                       <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg text-xs">
                         <div class="min-w-0">
-                          <span class="font-bold text-white">${p.name}</span>
-                          <span class="text-slate-400 text-[11px] ml-1 truncate">(${p.desc || p.category})</span>
+                          <span class="font-bold text-white">${escapeHtml(p.name)}</span>
+                          <span class="text-slate-400 text-[11px] ml-1 truncate">(${escapeHtml(p.desc || p.category)})</span>
                         </div>
-                        <span class="font-mono font-bold text-emerald-400 ml-2 shrink-0">Trong hộp: ${p.qty}</span>
+                        <span class="font-mono font-bold text-emerald-400 ml-2 shrink-0">Trong hộp: ${Number(p.qty) || 0}</span>
                       </div>
                     `).join('')}
                   </div>
@@ -397,10 +398,10 @@
                     ${parts2.map(p => `
                       <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg text-xs">
                         <div class="min-w-0">
-                          <span class="font-bold text-white">${p.name}</span>
-                          <span class="text-slate-400 text-[11px] ml-1 truncate">(${p.desc || p.category})</span>
+                          <span class="font-bold text-white">${escapeHtml(p.name)}</span>
+                          <span class="text-slate-400 text-[11px] ml-1 truncate">(${escapeHtml(p.desc || p.category)})</span>
                         </div>
-                        <span class="font-mono font-bold text-sky-400 ml-2 shrink-0">Trong hộp: ${p.qty}</span>
+                        <span class="font-mono font-bold text-sky-400 ml-2 shrink-0">Trong hộp: ${Number(p.qty) || 0}</span>
                       </div>
                     `).join('')}
                   </div>
@@ -421,10 +422,10 @@
               ${cellParts.map(p => `
                 <div class="flex items-center justify-between bg-slate-800/90 px-2.5 py-1.5 rounded-lg text-xs">
                   <div>
-                    <span class="font-bold text-white">${p.name}</span>
-                    <span class="text-slate-400 ml-1">(${p.desc || p.category})</span>
+                    <span class="font-bold text-white">${escapeHtml(p.name)}</span>
+                    <span class="text-slate-400 ml-1">(${escapeHtml(p.desc || p.category)})</span>
                   </div>
-                  <span class="font-mono font-bold text-emerald-400">Trong hộp: ${p.qty}</span>
+                  <span class="font-mono font-bold text-emerald-400">Trong hộp: ${Number(p.qty) || 0}</span>
                 </div>
               `).join('')}
             </div>`;
@@ -432,7 +433,7 @@
         panel.innerHTML = `
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-amber-300">${box.name} — Ô ${upperCode}</span>
+              <span class="text-xs font-bold text-amber-300">${escapeHtml(box.name)} — Ô ${escapeHtml(upperCode)}</span>
               <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-medium">Ô đơn chuẩn</span>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
@@ -479,7 +480,7 @@
         parts.forEach(p => {
           if (p.boxId === boxId && p.cell.toUpperCase() === upperCode) {
             if (!p.subCell) p.subCell = '1';
-            p.location = `${box.name} • ${upperCode} (Ngăn 1)`;
+            p.location = `${box.name} • ${upperCode} (Ngăn ${p.subCell})`;
           }
         });
       }
@@ -525,7 +526,7 @@
         if (p.boxId === box.id) {
           if (!p.subCell) p.subCell = '1';
           if (p.cell.includes('+')) p.cell = p.cell.split('+')[0];
-          p.location = `${box.name} • ${p.cell} (Ngăn 1)`;
+          p.location = `${box.name} • ${p.cell} (Ngăn ${p.subCell})`;
         }
       });
       saveData();
@@ -665,6 +666,13 @@
     function deleteBox(id) {
       if (!confirm('Xóa sơ đồ hộp này? (Các linh kiện bên trong vẫn được giữ nguyên trong kho)')) return;
       boxes = boxes.filter(b => b.id !== id);
+      parts.forEach(p => {
+        if (p.boxId === id) {
+          p.boxId = '';
+          p.cell = '';
+          p.subCell = '';
+        }
+      });
       if (activePreviewBoxId === id) activePreviewBoxId = boxes[0]?.id || null;
       saveData();
       renderBoxesList();
@@ -676,7 +684,7 @@
     function populateBoxSelect(selectedBoxId = '') {
       const sel = document.getElementById('partBoxId');
       sel.innerHTML = `<option value="">-- Tự gõ vị trí / Không dùng sơ đồ --</option>` +
-        boxes.map(b => `<option value="${b.id}" ${b.id === selectedBoxId ? 'selected' : ''}>${b.name} (${b.rows}×${b.cols})</option>`).join('');
+        boxes.map(b => `<option value="${escapeHtml(b.id)}" ${b.id === selectedBoxId ? 'selected' : ''}>${escapeHtml(b.name)} (${Number(b.rows)}×${Number(b.cols)})</option>`).join('');
     }
 
     function renderPickerGrid() {
@@ -715,9 +723,9 @@
               ? 'bg-slate-800 text-sky-300 border-sky-500/40 hover:border-sky-400'
               : 'bg-slate-900 text-slate-400 border-sky-900/50 hover:bg-slate-800';
 
-            html += `<button type="button" style="grid-column: span 2;" onclick="pickCell('${pairCode}', '')" class="px-1.5 py-1 rounded border text-[10px] font-mono flex flex-col items-center ${cls}" title="${pairParts.map(x => x.name).join(', ') || 'Ô đôi trống'}">
-              <span>${pairCode} (Ô đôi)</span>
-              <span class="text-[8px] opacity-75 truncate max-w-[80px]">${pairParts[0]?.name || 'Trống'}</span>
+            html += `<button type="button" style="grid-column: span 2;" onclick="pickCell('${escapeHtml(pairCode)}', '')" class="px-1.5 py-1 rounded border text-[10px] font-mono flex flex-col items-center ${cls}" title="${escapeHtml(pairParts.map(x => x.name).join(', ') || 'Ô đôi trống')}">
+              <span>${escapeHtml(pairCode)} (Ô đôi)</span>
+              <span class="text-[8px] opacity-75 truncate max-w-[80px]">${escapeHtml(pairParts[0]?.name || 'Trống')}</span>
             </button>`;
             continue;
           }
@@ -734,11 +742,11 @@
             <div class="border rounded flex flex-col overflow-hidden text-[9px] font-mono ${currentCell === code ? 'border-amber-400' : 'border-slate-700 bg-slate-900'}">
               <div class="text-[8px] text-center bg-slate-950 text-amber-400 font-bold">${code}</div>
               <div class="flex">
-                <button type="button" onclick="pickCell('${code}', '1')" class="flex-1 py-1 text-center transition ${isSel1 ? 'bg-emerald-600 text-white font-bold' : parts1.length ? 'bg-slate-800 text-amber-300' : 'text-slate-400 hover:bg-slate-800'}" title="${parts1.map(x=>x.name).join(', ') || 'Ngăn 1 trống'}">
+                <button type="button" onclick="pickCell('${escapeHtml(code)}', '1')" class="flex-1 py-1 text-center transition ${isSel1 ? 'bg-emerald-600 text-white font-bold' : parts1.length ? 'bg-slate-800 text-amber-300' : 'text-slate-400 hover:bg-slate-800'}" title="${escapeHtml(parts1.map(x=>x.name).join(', ') || 'Ngăn 1 trống')}">
                   1
                 </button>
                 <div class="w-[1px] bg-slate-700"></div>
-                <button type="button" onclick="pickCell('${code}', '2')" class="flex-1 py-1 text-center transition ${isSel2 ? 'bg-sky-600 text-white font-bold' : parts2.length ? 'bg-slate-800 text-amber-300' : 'text-slate-400 hover:bg-slate-800'}" title="${parts2.map(x=>x.name).join(', ') || 'Ngăn 2 trống'}">
+                <button type="button" onclick="pickCell('${escapeHtml(code)}', '2')" class="flex-1 py-1 text-center transition ${isSel2 ? 'bg-sky-600 text-white font-bold' : parts2.length ? 'bg-slate-800 text-amber-300' : 'text-slate-400 hover:bg-slate-800'}" title="${escapeHtml(parts2.map(x=>x.name).join(', ') || 'Ngăn 2 trống')}">
                   2
                 </button>
               </div>
@@ -752,9 +760,9 @@
               ? 'bg-slate-800 text-amber-300 border-slate-700 hover:border-amber-400'
               : 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800';
 
-            html += `<button type="button" onclick="pickCell('${code}', '')" class="px-1.5 py-1 rounded border text-[10px] font-mono flex flex-col items-center ${cls}" title="${existing.map(x => x.name).join(', ') || 'Ô trống'}">
-              <span>${code}</span>
-              <span class="text-[8px] opacity-75 truncate max-w-[38px]">${existing[0]?.name || 'Trống'}</span>
+            html += `<button type="button" onclick="pickCell('${escapeHtml(code)}', '')" class="px-1.5 py-1 rounded border text-[10px] font-mono flex flex-col items-center ${cls}" title="${escapeHtml(existing.map(x => x.name).join(', ') || 'Ô trống')}">
+              <span>${escapeHtml(code)}</span>
+              <span class="text-[8px] opacity-75 truncate max-w-[38px]">${escapeHtml(existing[0]?.name || 'Trống')}</span>
             </button>`;
           }
         }
