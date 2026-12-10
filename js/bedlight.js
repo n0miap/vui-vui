@@ -32,6 +32,7 @@ let blHourlyMetric = 'temp';
 let blLastThresholds = { fanTempOn: 28.5, fanCo2On: 1000, maxDist: 250 };
 let blSse = null;
 let blPollTimer = null;
+let blLogsTimer = null;
 let blWsReconnectTimer = null;
 let blHeaderTimer = null;
 let blSlideAt = 0;
@@ -551,13 +552,14 @@ function buildBedlightUI() {
             <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Nhật ký Giấc ngủ &amp; Môi trường (/logs/sleep.csv)</span>
             <div class="flex flex-wrap gap-1.5 text-xs">
               <select id="blLogSpan" onchange="blDrawLogs()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-200">
-                <option value="36">3 giờ gần nhất</option>
-                <option value="72">6 giờ gần nhất</option>
-                <option value="144">12 giờ gần nhất</option>
-                <option value="288" selected>24 giờ gần nhất</option>
-                <option value="864">3 ngày gần nhất</option>
-                <option value="2016">7 ngày gần nhất</option>
-                <option value="5000">Tất cả</option>
+                <option value="60">1 giờ gần nhất</option>
+                <option value="180">3 giờ gần nhất</option>
+                <option value="360">6 giờ gần nhất</option>
+                <option value="720">12 giờ gần nhất</option>
+                <option value="1440" selected>24 giờ gần nhất</option>
+                <option value="4320">3 ngày gần nhất</option>
+                <option value="10080">7 ngày gần nhất</option>
+                <option value="0">Tất cả</option>
               </select>
               <button onclick="blLoadLogs()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Tải lại</button>
               <button onclick="blDownloadCsv()" class="px-2.5 py-1 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Tải CSV</button>
@@ -1003,10 +1005,20 @@ function startBedlightRealtime() {
   blPollTimer = setInterval(() => {
     if (blCurrentApp === 'bedlight') blRefreshStatus(false);
   }, 12000);
+  if (blLogsTimer) clearInterval(blLogsTimer);
+  blLogsTimer = setInterval(() => {
+    if (!document.hidden && blCurrentApp === 'bedlight' && blSubTab === 4 && blLogHoverIdx === -1) {
+      blLoadLogs();
+    }
+  }, 60000);
 }
 
 function stopBedlightRealtime(stopHeader = false) {
   blStopPhoneWeatherAuto();
+  if (blLogsTimer) {
+    clearInterval(blLogsTimer);
+    blLogsTimer = null;
+  }
   if (blWsReconnectTimer) {
     clearTimeout(blWsReconnectTimer);
     blWsReconnectTimer = null;
@@ -2963,12 +2975,12 @@ function blFormatShortTs(ts) {
 }
 
 function blRowStepMin(rows, i) {
-  if (i <= 0 || !rows[i] || !rows[i - 1]) return 5;
+  if (i <= 0 || !rows[i] || !rows[i - 1]) return 1;
   const dt = new Date(String(rows[i].ts || '').replace(' ', 'T'));
   const prev = new Date(String(rows[i - 1].ts || '').replace(' ', 'T'));
-  if (isNaN(dt.getTime()) || isNaN(prev.getTime())) return 5;
+  if (isNaN(dt.getTime()) || isNaN(prev.getTime())) return 1;
   const diff = (dt - prev) / 60000;
-  return (diff >= 1 && diff <= 15) ? diff : 5;
+  return (diff >= 0.3 && diff <= 15) ? diff : 1;
 }
 
 function blBindLogChartEvents() {
@@ -3338,9 +3350,24 @@ function blRenderChartsOnly() {
   }
 }
 
+function blFilterRowsBySpan(allRows, spanMin) {
+  if (!allRows || !allRows.length || spanMin <= 0) return allRows || [];
+  const lastDt = new Date(String(allRows[allRows.length - 1].ts || '').replace(' ', 'T'));
+  if (!isNaN(lastDt.getTime())) {
+    const cutoff = lastDt.getTime() - spanMin * 60000;
+    const filtered = allRows.filter(r => {
+      const dt = new Date(String(r.ts || '').replace(' ', 'T'));
+      return !isNaN(dt.getTime()) && dt.getTime() >= cutoff;
+    });
+    if (filtered.length >= 2) return filtered;
+  }
+  return allRows.slice(-spanMin);
+}
+
 function blDrawLogs() {
-  const span = parseInt(blEl('blLogSpan').value, 10) || 288;
-  const rows = blCachedLogs.slice(-span);
+  const rawVal = blEl('blLogSpan').value;
+  const span = rawVal === '0' ? 0 : (parseInt(rawVal, 10) || 1440);
+  const rows = blFilterRowsBySpan(blCachedLogs, span);
   blLogActiveRows = rows;
   if (blLogHoverIdx >= rows.length) blLogHoverIdx = -1;
 
@@ -3436,7 +3463,7 @@ function blDrawLogs() {
       </div>
     `;
     const isFb = (getBedlightTransportMode() === 'firebase');
-    infoEl.textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} → ${rows[rows.length - 1].ts}) · Rê/chạm vào biểu đồ để soi đồng bộ${isFb ? ' · Cloud tối đa ~3 ngày' : ''}`;
+    infoEl.textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} → ${rows[rows.length - 1].ts}) · Rê/chạm vào biểu đồ để soi đồng bộ${isFb ? ' · Cloud tối đa ~1 ngày' : ''}`;
   } else {
     statsEl.innerHTML = '';
     infoEl.textContent = 'Chưa đủ dữ liệu trong /logs/sleep.csv';
@@ -3637,11 +3664,11 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
     const dt = new Date(String(rw.ts || '').replace(' ', 'T'));
     if (isNaN(dt.getTime())) return;
     const ms = dt.getTime();
-    let stepMin = 5;
+    let stepMin = 1;
     if (i > 0) {
       const prevDt = new Date(String(allRows[i - 1].ts || '').replace(' ', 'T'));
       const diff = (dt - prevDt) / 60000;
-      if (diff >= 1 && diff <= 15) stepMin = diff;
+      if (diff >= 0.3 && diff <= 15) stepMin = diff;
     }
 
     const dayKey = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
@@ -4227,6 +4254,9 @@ window.addEventListener('DOMContentLoaded', () => {
   if (!window._blVisBound) {
     window._blVisBound = true;
     document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && blCurrentApp === 'bedlight' && blSubTab === 4) {
+        blLoadLogs();
+      }
       if (!document.hidden && blCurrentApp === 'bedlight' && blSubTab === 6) {
         if (!blPhoneLastCoords || (Date.now() - blPhoneLastCoords.updatedAt >= BL_PHONE_WX_INTERVAL_MS)) {
           blLoadPhoneWeather(false);
