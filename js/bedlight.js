@@ -14,7 +14,7 @@ const BL_ACTIONS = [
   [25, '25. FFT Ngủ/Max'], [26, '26. Bật/Tắt Tự động Đèn'],
   [27, '27. Màn hình < Trái'], [28, '28. Màn hình Phải >'],
   [29, '29. Chủ đề 6: Giờ + Thời tiết'], [30, '30. Chủ đề 7: Sao băng'],
-  [31, '31. Bảng Trạng thái']
+  [31, '31. Bảng Trạng thái'], [32, '32. Chủ đề 8: Phòng ngủ']
 ];
 
 let blCurrentApp = sessionStorage.getItem('ee_active_workspace_app') || 'inventory';
@@ -292,6 +292,33 @@ function buildBedlightUI() {
               <button onclick="blCtrl({fft_theme:5})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">5:Bánh kem</button>
               <button onclick="blCtrl({fft_theme:6})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">6:Giờ+TT</button>
               <button onclick="blCtrl({fft_theme:7})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">7:Sao băng</button>
+              <button onclick="blCtrl({fft_theme:8})" class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200">8:Phòng</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Môi trường Phòng ngủ (SHT45 • SCD40 • DS3231) -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
+            <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Môi trường Phòng Ngủ (SHT45 • SCD40 • DS3231)</span>
+            <span id="blRoomBadge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">CHỜ DỮ LIỆU</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+              <div class="text-[11px] text-slate-400 mb-0.5">Nhiệt độ phòng</div>
+              <b id="blRoomTemp" class="text-base text-amber-300">--</b>
+            </div>
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+              <div class="text-[11px] text-slate-400 mb-0.5">Độ ẩm phòng</div>
+              <b id="blRoomHum" class="text-base text-cyan-300">--</b>
+            </div>
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+              <div class="text-[11px] text-slate-400 mb-0.5">Nồng độ CO2</div>
+              <b id="blRoomCo2" class="text-base text-white">--</b>
+            </div>
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+              <div class="text-[11px] text-slate-400 mb-1">Cụm I2C (IO8/9 FFT)</div>
+              <div id="blRoomSensors" class="flex flex-wrap gap-1 text-[10px]">--</div>
             </div>
           </div>
         </div>
@@ -1179,8 +1206,27 @@ function blApplyStatus(d, isOnline = true) {
 
   const fftModeTxt = d.fftMode == 2 ? (d.fftOn ? 'TỰ ĐỘNG SYNC' : 'TỰ ĐỘNG (TẮT)') : (d.fftMode == 1 ? (d.fftAutoMode !== false ? 'THỦ CÔNG (TẠM)' : 'THỦ CÔNG') : 'TẮT');
   blEl('blFftMode').textContent = fftModeTxt;
-  const blThemeLabels = ['0: F1', '1: Lửa', '2: Mưa', '3: Sóng', '4: Nyan', '5: Bánh kem', '6: Giờ+TT', '7: Sao băng'];
+  const blThemeLabels = ['0: F1', '1: Lửa', '2: Mưa', '3: Sóng', '4: Nyan', '5: Bánh kem', '6: Giờ+TT', '7: Sao băng', '8: Phòng ngủ'];
   blEl('blFftTheme').textContent = blThemeLabels[d.fftTheme] || `Chủ đề ${d.fftTheme}`;
+  if (blEl('blRoomBadge')) {
+    const rm = d.room || {};
+    const ok = !!rm.valid;
+    const co2 = Number(rm.co2 || 0);
+    const rb2 = blEl('blRoomBadge');
+    rb2.textContent = !ok ? 'CHỜ DỮ LIỆU' : (co2 >= 1200 ? 'CO2 CAO!' : (co2 >= 800 ? 'HƠI BÍ' : 'THOÁNG MÁT'));
+    rb2.className = `text-[11px] px-2.5 py-0.5 rounded-full border font-medium ${!ok ? 'bg-slate-800 border-slate-700 text-slate-400' : (co2 >= 1200 ? 'bg-rose-500/20 border-rose-500/50 text-rose-300' : (co2 >= 800 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'))}`;
+    blEl('blRoomTemp').textContent = rm.hasTemp ? `${Number(rm.temp).toFixed(1)} °C` : '--';
+    blEl('blRoomHum').textContent = (ok && Number(rm.hum) > 0) ? `${Number(rm.hum).toFixed(1)} %` : '--';
+    const co2El = blEl('blRoomCo2');
+    co2El.textContent = co2 > 0 ? `${co2} ppm` : '--';
+    co2El.className = `text-base ${co2 >= 1200 ? 'text-rose-400' : (co2 >= 800 ? 'text-amber-300' : (co2 > 0 ? 'text-emerald-300' : 'text-white'))}`;
+    const mkChip = (name, st, warn = false) => `<span class="px-1.5 py-0.5 rounded border ${st ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : (warn ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-slate-900 border-slate-700 text-slate-500')}">${name}</span>`;
+    blEl('blRoomSensors').innerHTML =
+      mkChip('SHT45', !!rm.shtOk) +
+      mkChip('SCD40', !!rm.scdOk) +
+      mkChip(rm.rtcValid ? 'DS3231' : (rm.rtcOk ? 'RTC:0' : 'DS3231'), !!rm.rtcValid, !!rm.rtcOk && !rm.rtcValid) +
+      mkChip('PAJ7620', !!rm.pajOk);
+  }
   if (Date.now() >= blHomeLocOverrideUntilMs && d.lat && d.lon) {
     const nextHome = {
       lat: String(d.lat),
@@ -2601,6 +2647,7 @@ function blRenderHealth(d) {
         <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Rớt Wi-Fi / NOW: <b class="${(fft.wifiDrops || fft.espNowFails) ? 'text-amber-300' : 'text-white'}">${Number(fft.wifiDrops || 0)} / ${Number(fft.espNowFails || 0)}</b></div>
         <div class="bg-slate-900 border border-slate-800 rounded p-1.5">PAJ7620 / I2C Rec: <b class="text-white">${fft.pajOk ? 'OK' : 'ERR'} · ${Number(fft.i2cRecoveries || 0)}</b></div>
         <div class="bg-slate-900 border border-slate-800 rounded p-1.5">Max Frame / Br: <b class="text-white">${Number(fft.maxFrameMs || 0)}ms · ${Number(fft.hwBrightness || 0)}</b></div>
+        <div class="bg-slate-900 border border-slate-800 rounded p-1.5 col-span-2 sm:col-span-3">Cảm biến I2C: <b class="text-cyan-300">SHT45:${fft.shtOk ? 'OK' : '--'} · SCD40:${fft.scdOk ? 'OK' : '--'} · DS3231:${fft.rtcValid ? 'OK' : (fft.rtcOk ? '0' : '--')}</b></div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded p-2">
         <div class="flex items-center justify-between text-[11px] mb-1">
