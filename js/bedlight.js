@@ -24,6 +24,12 @@ let blCfgInit = false;
 let blLastIrVer = '';
 let blCachedLogs = [];
 let blCachedSessions = [];
+let blLogActiveRows = [];
+let blLogVisible = { roomT: true, outT: true, roomH: true, outH: false, rain: true, thresh: true, dist: true, lamp: true };
+let blLogHoverIdx = -1;
+let blSleepFilter = 'ALL';
+let blHourlyMetric = 'temp';
+let blLastThresholds = { fanTempOn: 28.5, fanCo2On: 1000, maxDist: 250 };
 let blSse = null;
 let blPollTimer = null;
 let blWsReconnectTimer = null;
@@ -545,10 +551,13 @@ function buildBedlightUI() {
             <span class="text-xs font-bold text-cyan-400 uppercase tracking-wide">Nhật ký Giấc ngủ &amp; Môi trường (/logs/sleep.csv)</span>
             <div class="flex flex-wrap gap-1.5 text-xs">
               <select id="blLogSpan" onchange="blDrawLogs()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-200">
+                <option value="36">3 giờ gần nhất</option>
                 <option value="72">6 giờ gần nhất</option>
                 <option value="144">12 giờ gần nhất</option>
                 <option value="288" selected>24 giờ gần nhất</option>
-                <option value="2000">Tất cả</option>
+                <option value="864">3 ngày gần nhất</option>
+                <option value="2016">7 ngày gần nhất</option>
+                <option value="5000">Tất cả</option>
               </select>
               <button onclick="blLoadLogs()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Tải lại</button>
               <button onclick="blDownloadCsv()" class="px-2.5 py-1 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Tải CSV</button>
@@ -557,9 +566,32 @@ function buildBedlightUI() {
               <button onclick="blClearSleepSessions()" class="px-2.5 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700 text-rose-200">Xóa LS Ngủ</button>
             </div>
           </div>
-          <div id="blLogStats" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs mb-3"></div>
-          <canvas id="blLogChart" width="960" height="240" class="w-full h-60 bg-slate-950 border border-slate-800 rounded-xl block"></canvas>
-          <div id="blLogInfo" class="text-xs text-slate-400 mt-2">Vàng: Nhiệt độ (°C) | Xanh dương: Độ ẩm (%) | Tím: CO2 (ppm) | Nền xanh: Có người | Vạch cam: Đèn | Vạch ngọc: Quạt</div>
+          <div id="blLogStats" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs mb-3"></div>
+          <div id="blChartsWrap" class="relative flex flex-col gap-2.5">
+            <div id="blChartTooltip" class="hidden pointer-events-none absolute z-20 min-w-[205px] max-w-[260px] rounded-xl border border-cyan-500/40 bg-slate-950/95 px-2.5 py-2 text-[11px] leading-snug text-slate-200 shadow-xl backdrop-blur"></div>
+            <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                <span class="text-[11px] font-semibold text-amber-300">1. Nhiệt độ &amp; Độ ẩm (Phòng SHT45 vs Ngoài trời)</span>
+                <div id="blLegend1" class="flex flex-wrap items-center gap-1 text-[10px]"></div>
+              </div>
+              <canvas id="blLogChart1" width="960" height="210" class="w-full h-[180px] sm:h-[210px] block cursor-crosshair"></canvas>
+            </div>
+            <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                <span class="text-[11px] font-semibold text-purple-300">2. CO₂ Phòng (SCD40) &amp; Quạt Senko</span>
+                <div id="blLegend2" class="flex flex-wrap items-center gap-1 text-[10px]"></div>
+              </div>
+              <canvas id="blLogChart2" width="960" height="175" class="w-full h-[155px] sm:h-[175px] block cursor-crosshair"></canvas>
+            </div>
+            <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                <span class="text-[11px] font-semibold text-emerald-300">3. Radar Hiện diện (Nằm yên / Di chuyển / Khoảng cách) &amp; Độ sáng Đèn</span>
+                <div id="blLegend3" class="flex flex-wrap items-center gap-1 text-[10px]"></div>
+              </div>
+              <canvas id="blLogChart3" width="960" height="170" class="w-full h-[150px] sm:h-[170px] block cursor-crosshair"></canvas>
+            </div>
+          </div>
+          <div id="blLogInfo" class="text-xs text-slate-400 mt-2">Đang chờ dữ liệu...</div>
           <div id="blSleepAnalysis" class="mt-3 flex flex-col gap-3"></div>
         </div>
       </div>
@@ -1350,6 +1382,11 @@ function blApplyStatus(d, isOnline = true) {
     if (blEl('blFavGrid')) blRenderFavGrid();
   }
 
+  if (d.settings) {
+    if (d.settings.fanTempOn != null) blLastThresholds.fanTempOn = Number(d.settings.fanTempOn) || 28.5;
+    if (d.settings.fanCo2On != null) blLastThresholds.fanCo2On = Number(d.settings.fanCo2On) || 1000;
+    if (d.settings.maxDist != null) blLastThresholds.maxDist = Number(d.settings.maxDist) || 250;
+  }
   if (!blCfgInit && d.settings && Date.now() >= blCfgHoldUntilMs) {
     blCfgInit = true;
     const fmtHM = (h, m) => String(Math.max(0, Math.min(23, Number(h) || 0))).padStart(2, '0') + ':' + String(Math.max(0, Math.min(59, Number(m) || 0))).padStart(2, '0');
@@ -2378,6 +2415,10 @@ async function blSaveSettings(reset) {
     if (ok) {
       blCfgHoldUntilMs = Date.now() + 3000;
       blCfgInit = false;
+      if (!reset) {
+        blLastThresholds.maxDist = Number(blEl('blCMaxDist').value) || 250;
+        if (blSubTab === 4 && blCachedLogs.length) blDrawLogs();
+      }
     }
     blEl('blCfgSaveMsg').textContent = ok ? 'Đã lưu cấu hình vào Flash NVS!' : 'Lỗi lưu cấu hình!';
   } catch (e) {
@@ -2417,6 +2458,11 @@ async function blSaveClimateSettings(reset) {
     if (ok) {
       blCfgHoldUntilMs = Date.now() + 3000;
       blCfgInit = false;
+      if (!reset) {
+        blLastThresholds.fanTempOn = Number(blEl('blCFanTempOn').value) || 28.5;
+        blLastThresholds.fanCo2On = Number(blEl('blCFanCo2On').value) || 1000;
+        if (blSubTab === 4 && blCachedLogs.length) blDrawLogs();
+      }
     }
     blEl('blFanCliSaveMsg').textContent = ok ? 'Đã lưu cài đặt Auto Quạt vào Flash NVS!' : 'Lỗi lưu Auto Quạt!';
   } catch (e) {
@@ -2782,18 +2828,34 @@ async function blLoadLogs() {
       const p = l.split(',');
       const rs = (p[4] || '').trim();
       const lampBr = parseInt(p[6], 10) || 0;
-      const outT = parseFloat(p[1]) || 0;
-      const outH = parseFloat(p[2]) || 0;
-      const rt = (p.length >= 9 && p[8].trim() !== '') ? parseFloat(p[8]) : NaN;
-      const rh = (p.length >= 10 && p[9].trim() !== '') ? parseFloat(p[9]) : NaN;
+      const outTRaw = parseFloat(p[1]);
+      const outHRaw = parseFloat(p[2]);
+      const outT = isNaN(outTRaw) ? null : outTRaw;
+      const outH = isNaN(outHRaw) ? null : outHRaw;
+      const rain = parseInt(p[3], 10) || 0;
+      const rDist = parseInt(p[5], 10) || 0;
+      const rtRaw = (p.length >= 9 && p[8].trim() !== '') ? parseFloat(p[8]) : NaN;
+      const rhRaw = (p.length >= 10 && p[9].trim() !== '') ? parseFloat(p[9]) : NaN;
+      const roomT = isNaN(rtRaw) ? null : rtRaw;
+      const roomH = isNaN(rhRaw) ? null : rhRaw;
       const co2 = (p.length >= 11 && p[10].trim() !== '') ? (parseInt(p[10], 10) || 0) : 0;
       return {
-        ts: p[0],
-        t: isNaN(rt) ? outT : rt,
-        h: isNaN(rh) ? outH : rh,
+        ts: (p[0] || '').trim(),
+        outT,
+        outH,
+        rain,
+        rState: rs,
+        rDist,
+        isStatic: rs === 'STATIC_SLEEP',
+        isMoving: rs === 'MOVING' || rs === 'BOTH',
+        roomT,
+        roomH,
+        t: roomT !== null ? roomT : (outT !== null ? outT : 0),
+        h: roomH !== null ? roomH : (outH !== null ? outH : 0),
         co2,
         occ: !!(rs && rs !== 'NONE' && rs !== '0'),
         lampBr,
+        lampPct: Math.round(Math.min(255, Math.max(0, lampBr)) * 100 / 255),
         lamp: lampBr > 0,
         fan: (parseInt(p[7], 10) || 0) > 0
       };
@@ -2819,73 +2881,738 @@ async function blLoadLogs() {
         saved: true
       };
     }).filter(Boolean);
+    blLogHoverIdx = -1;
     blDrawLogs();
   } catch (e) {}
 }
 
+function blGetLogThresholds() {
+  const tEl = blEl('blCFanTempOn');
+  const cEl = blEl('blCFanCo2On');
+  const dEl = blEl('blCMaxDist');
+  const fanTempOn = (tEl && tEl.value !== '' && !isNaN(parseFloat(tEl.value))) ? parseFloat(tEl.value) : blLastThresholds.fanTempOn;
+  const fanCo2On = (cEl && cEl.value !== '' && !isNaN(parseInt(cEl.value, 10))) ? parseInt(cEl.value, 10) : blLastThresholds.fanCo2On;
+  const maxDist = (dEl && dEl.value !== '' && !isNaN(parseInt(dEl.value, 10))) ? parseInt(dEl.value, 10) : blLastThresholds.maxDist;
+  return { fanTempOn, fanCo2On, maxDist };
+}
+
+function blCalcAutoRange(vals, minSpan, padFrac, clampMin, clampMax) {
+  let mn = Infinity, mx = -Infinity;
+  vals.forEach(v => {
+    if (v !== null && v !== undefined && isFinite(v)) {
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+  });
+  if (!isFinite(mn) || !isFinite(mx)) return [clampMin ?? 0, clampMax ?? 100];
+  let span = mx - mn;
+  if (span < minSpan) {
+    const mid = (mn + mx) / 2;
+    mn = mid - minSpan / 2;
+    mx = mid + minSpan / 2;
+    span = minSpan;
+  }
+  const pad = span * (padFrac || 0.12);
+  mn -= pad;
+  mx += pad;
+  if (clampMin !== undefined && mn < clampMin) mn = clampMin;
+  if (clampMax !== undefined && mx > clampMax) mx = clampMax;
+  if (mx <= mn) mx = mn + minSpan;
+  return [mn, mx];
+}
+
+function blToggleLogSeries(key) {
+  if (!(key in blLogVisible)) return;
+  blLogVisible[key] = !blLogVisible[key];
+  blRenderLogLegends();
+  blRenderChartsOnly();
+}
+
+function blRenderLogLegends() {
+  const mkChip = (key, label, col, dashed) => {
+    const on = !!blLogVisible[key];
+    return `<button type="button" onclick="blToggleLogSeries('${key}')" class="px-1.5 py-0.5 rounded border transition flex items-center gap-1 ${on ? 'bg-slate-900 border-slate-600 text-slate-200' : 'bg-slate-950 border-slate-800 text-slate-500 opacity-55'}"><span style="display:inline-block;width:10px;height:0;border-top:2px ${dashed ? 'dashed' : 'solid'} ${col}"></span>${label}</button>`;
+  };
+  const l1 = blEl('blLegend1');
+  if (l1) {
+    l1.innerHTML = mkChip('roomT', 'Nhiệt phòng', '#facc15', false)
+      + mkChip('outT', 'Nhiệt ngoài', '#fb923c', true)
+      + mkChip('roomH', 'Ẩm phòng', '#38bdf8', false)
+      + mkChip('outH', 'Ẩm ngoài', '#94a3b8', true)
+      + mkChip('rain', 'Mưa %', '#3b82f6', false)
+      + mkChip('thresh', 'Ngưỡng quạt', '#f43f5e', true);
+  }
+  const l2 = blEl('blLegend2');
+  if (l2) {
+    l2.innerHTML = `<span class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-purple-300"><span style="display:inline-block;width:9px;height:2px;background:#c084fc;vertical-align:middle;margin-right:4px"></span>CO₂</span>`
+      + mkChip('thresh', 'Ngưỡng CO₂ / 1200', '#f59e0b', true)
+      + `<span class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300"><span style="display:inline-block;width:9px;height:4px;background:#22d3ee;vertical-align:middle;margin-right:4px"></span>Quạt ON</span>`;
+  }
+  const l3 = blEl('blLegend3');
+  if (l3) {
+    l3.innerHTML = mkChip('dist', 'Khoảng cách', '#22d3ee', false)
+      + mkChip('lamp', 'Đèn %', '#f59e0b', false)
+      + `<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300">Nằm yên</span>`
+      + `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300">Di chuyển</span>`;
+  }
+}
+
+function blFormatShortTs(ts) {
+  const s = String(ts || '');
+  return s.length >= 16 ? s.slice(5, 16) : s.slice(0, 12);
+}
+
+function blRowStepMin(rows, i) {
+  if (i <= 0 || !rows[i] || !rows[i - 1]) return 5;
+  const dt = new Date(String(rows[i].ts || '').replace(' ', 'T'));
+  const prev = new Date(String(rows[i - 1].ts || '').replace(' ', 'T'));
+  if (isNaN(dt.getTime()) || isNaN(prev.getTime())) return 5;
+  const diff = (dt - prev) / 60000;
+  return (diff >= 1 && diff <= 15) ? diff : 5;
+}
+
+function blBindLogChartEvents() {
+  const ids = ['blLogChart1', 'blLogChart2', 'blLogChart3'];
+  const padL = 46, padR = 44;
+  let touchHideTimer = null;
+  const onMove = (e, c) => {
+    if (touchHideTimer) { clearTimeout(touchHideTimer); touchHideTimer = null; }
+    const rows = blLogActiveRows;
+    if (!rows || rows.length < 2) return;
+    const rect = c.getBoundingClientRect();
+    if (!rect.width) return;
+    const touch = e.touches && e.touches[0] ? e.touches[0] : null;
+    const clientX = touch ? touch.clientX : e.clientX;
+    const clientY = touch ? touch.clientY : e.clientY;
+    const cx = ((clientX - rect.left) / rect.width) * c.width;
+    const W = c.width - padL - padR;
+    const rel = Math.max(0, Math.min(1, (cx - padL) / Math.max(1, W)));
+    const idx = Math.round(rel * (rows.length - 1));
+    if (idx !== blLogHoverIdx) {
+      blLogHoverIdx = idx;
+      blRenderChartsOnly();
+    }
+    blShowChartTooltip(rows[idx], clientX, clientY);
+  };
+  const onLeave = () => {
+    if (touchHideTimer) { clearTimeout(touchHideTimer); touchHideTimer = null; }
+    if (blLogHoverIdx !== -1) {
+      blLogHoverIdx = -1;
+      blRenderChartsOnly();
+    }
+    const tip = blEl('blChartTooltip');
+    if (tip) tip.classList.add('hidden');
+  };
+  ids.forEach(id => {
+    const c = blEl(id);
+    if (!c || c.dataset.bound === '1') return;
+    c.dataset.bound = '1';
+    c.addEventListener('mousemove', e => onMove(e, c));
+    c.addEventListener('mouseleave', onLeave);
+    c.addEventListener('touchstart', e => onMove(e, c), { passive: true });
+    c.addEventListener('touchmove', e => onMove(e, c), { passive: true });
+    c.addEventListener('touchend', () => {
+      if (touchHideTimer) clearTimeout(touchHideTimer);
+      touchHideTimer = setTimeout(onLeave, 1600);
+    }, { passive: true });
+  });
+}
+
+function blShowChartTooltip(rw, clientX, clientY) {
+  const tip = blEl('blChartTooltip');
+  const wrap = blEl('blChartsWrap');
+  if (!tip || !wrap || !rw) return;
+  const rStateTxt = rw.isStatic ? 'Nằm yên (STATIC)' : (rw.isMoving ? 'Di chuyển' : 'Không người');
+  const co2Col = rw.co2 >= 1200 ? 'text-rose-400' : (rw.co2 >= 800 ? 'text-amber-300' : (rw.co2 > 0 ? 'text-emerald-300' : 'text-slate-400'));
+  const co2Label = rw.co2 > 0 ? `${rw.co2} ppm` : '--';
+  tip.innerHTML = `
+    <div class="font-mono font-bold text-cyan-300 border-b border-slate-800 pb-1 mb-1">${blEscHtml(rw.ts)}</div>
+    <div class="flex justify-between gap-2"><span class="text-slate-400">Phòng (SHT45):</span><b class="text-amber-300">${rw.roomT !== null ? rw.roomT.toFixed(1) + '°C' : '--'} · ${rw.roomH !== null ? rw.roomH.toFixed(0) + '%' : '--'}</b></div>
+    <div class="flex justify-between gap-2"><span class="text-slate-400">Ngoài / Mưa:</span><span class="text-orange-300">${rw.outT !== null ? rw.outT.toFixed(1) + '°C' : '--'} · ${rw.outH !== null ? Math.round(rw.outH) + '%' : '--'} · ${rw.rain}%</span></div>
+    <div class="flex justify-between gap-2"><span class="text-slate-400">CO₂ / Quạt:</span><b class="${co2Col}">${co2Label}</b> <span class="${rw.fan ? 'text-cyan-300' : 'text-slate-500'}">(${rw.fan ? 'Quạt BẬT' : 'Tắt'})</span></div>
+    <div class="flex justify-between gap-2"><span class="text-slate-400">Radar:</span><span class="text-emerald-300">${rStateTxt}${rw.occ ? ` (${rw.rDist}cm)` : ''}</span></div>
+    <div class="flex justify-between gap-2"><span class="text-slate-400">Đèn chính:</span><span class="text-amber-200">${rw.lampPct}% (${rw.lampBr}/255)</span></div>
+  `;
+  tip.classList.remove('hidden');
+  const wr = wrap.getBoundingClientRect();
+  const tw = tip.offsetWidth || 220;
+  const th = tip.offsetHeight || 110;
+  let left = clientX - wr.left + 14;
+  if (left + tw > wr.width - 6) left = Math.max(6, clientX - wr.left - tw - 14);
+  let top = clientY - wr.top - th / 2;
+  top = Math.max(4, Math.min(wr.height - th - 4, top));
+  tip.style.left = Math.round(left) + 'px';
+  tip.style.top = Math.round(top) + 'px';
+}
+
+function blRenderChartsOnly() {
+  const rows = blLogActiveRows;
+  const c1 = blEl('blLogChart1'), c2 = blEl('blLogChart2'), c3 = blEl('blLogChart3');
+  if (!c1 || !c2 || !c3) return;
+  const clearEmpty = (c, msg) => {
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '12px sans-serif';
+    ctx.fillText(msg, 48, Math.round(c.height / 2));
+  };
+  if (!rows || rows.length < 2) {
+    clearEmpty(c1, 'Chưa đủ dữ liệu (/logs/sleep.csv)');
+    clearEmpty(c2, 'Chưa đủ dữ liệu CO₂');
+    clearEmpty(c3, 'Chưa đủ dữ liệu Radar & Đèn');
+    return;
+  }
+
+  const thr = blGetLogThresholds();
+  const padL = 46, padR = 44, padT = 14, padB = 24;
+  const n = rows.length;
+  const xAt = (i, W) => padL + (i * W) / Math.max(1, n - 1);
+
+  const drawFrameGrid = (ctx, c, mnL, mxL, fmtL, colL, mnR, mxR, fmtR, colR) => {
+    const W = c.width - padL - padR, H = c.height - padT - padB;
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.rect(padL, padT, W, H);
+    ctx.stroke();
+
+    ctx.font = '10px monospace';
+    for (let s = 0; s <= 4; s++) {
+      const ratio = s / 4;
+      const y = padT + H - ratio * H;
+      if (s > 0 && s < 4) {
+        ctx.save();
+        ctx.setLineDash([3, 4]);
+        ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + W, y); ctx.stroke();
+        ctx.restore();
+      }
+      if (fmtL) {
+        const vL = mnL + ratio * (mxL - mnL);
+        ctx.fillStyle = colL || '#94a3b8';
+        ctx.textAlign = 'right';
+        ctx.fillText(fmtL(vL), padL - 5, y + 3);
+      }
+      if (fmtR) {
+        const vR = mnR + ratio * (mxR - mnR);
+        ctx.fillStyle = colR || '#94a3b8';
+        ctx.textAlign = 'left';
+        ctx.fillText(fmtR(vR), padL + W + 5, y + 3);
+      }
+    }
+    const tickCount = Math.min(6, Math.max(2, Math.floor(n / 6)));
+    ctx.fillStyle = '#64748b';
+    ctx.font = '10px sans-serif';
+    for (let t = 0; t < tickCount; t++) {
+      const idx = Math.round((t * (n - 1)) / Math.max(1, tickCount - 1));
+      const x = xAt(idx, W);
+      ctx.textAlign = (t === 0) ? 'left' : (t === tickCount - 1 ? 'right' : 'center');
+      ctx.fillText(blFormatShortTs(rows[idx].ts), x, c.height - 6);
+    }
+    ctx.textAlign = 'left';
+    return { W, H };
+  };
+
+  const drawHLine = (ctx, W, H, val, mn, mx, col, label, alignRight) => {
+    if (val < mn || val > mx) return;
+    const y = padT + H - ((val - mn) / Math.max(1e-6, mx - mn)) * H;
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + W, y); ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = alignRight ? 'right' : 'left';
+    ctx.fillText(label, alignRight ? (padL + W - 4) : (padL + 4), Math.max(padT + 10, y - 3));
+    ctx.restore();
+  };
+
+  const drawSeries = (ctx, W, H, vals, mn, mx, col, dashed, fillCol) => {
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = dashed ? 1.5 : 2;
+    if (dashed) ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    let started = false, firstX = 0, lastX = 0;
+    const pts = [];
+    vals.forEach((v, i) => {
+      if (v === null || v === undefined || !isFinite(v)) {
+        started = false;
+        return;
+      }
+      const x = xAt(i, W);
+      const y = padT + H - ((Math.max(mn, Math.min(mx, v)) - mn) / Math.max(1e-6, mx - mn)) * H;
+      if (!started) {
+        ctx.moveTo(x, y);
+        firstX = x;
+      } else {
+        ctx.lineTo(x, y);
+      }
+      lastX = x;
+      pts.push([x, y]);
+      started = true;
+    });
+    ctx.stroke();
+    if (fillCol && pts.length >= 2) {
+      ctx.setLineDash([]);
+      ctx.lineTo(lastX, padT + H);
+      ctx.lineTo(firstX, padT + H);
+      ctx.closePath();
+      ctx.fillStyle = fillCol;
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  const drawCrosshair = (ctx, c, W, H, markers) => {
+    if (blLogHoverIdx < 0 || blLogHoverIdx >= n) return;
+    const x = xAt(blLogHoverIdx, W);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(226,232,240,0.65)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + H); ctx.stroke();
+    ctx.setLineDash([]);
+    markers.forEach(m => {
+      if (m.v === null || m.v === undefined || !isFinite(m.v)) return;
+      const y = padT + H - ((Math.max(m.mn, Math.min(m.mx, m.v)) - m.mn) / Math.max(1e-6, m.mx - m.mn)) * H;
+      ctx.fillStyle = m.col;
+      ctx.beginPath(); ctx.arc(x, y, 3.8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    });
+    ctx.restore();
+  };
+
+  // --- CHART 1: NHIỆT ĐỘ & ĐỘ ẨM (PHÒNG SHT45 VS NGOÀI TRỜI + MƯA) ---
+  {
+    const ctx = c1.getContext('2d');
+    ctx.clearRect(0, 0, c1.width, c1.height);
+    const tVals = [];
+    if (blLogVisible.roomT) rows.forEach(r => { if (r.roomT !== null) tVals.push(r.roomT); });
+    if (blLogVisible.outT) rows.forEach(r => { if (r.outT !== null) tVals.push(r.outT); });
+    if (blLogVisible.thresh && tVals.length) tVals.push(thr.fanTempOn, thr.fanTempOn - 1.0);
+    const [tMin, tMax] = blCalcAutoRange(tVals.length ? tVals : [22, 34], 4, 0.12, 10, 46);
+
+    const hVals = [];
+    if (blLogVisible.roomH) rows.forEach(r => { if (r.roomH !== null) hVals.push(r.roomH); });
+    if (blLogVisible.outH) rows.forEach(r => { if (r.outH !== null) hVals.push(r.outH); });
+    const [hMin, hMax] = blCalcAutoRange(hVals.length ? hVals : [30, 95], 16, 0.1, 0, 100);
+
+    const W = c1.width - padL - padR, H = c1.height - padT - padB;
+    if (blLogVisible.rain) {
+      ctx.save();
+      ctx.beginPath(); ctx.rect(padL, padT, W, H); ctx.clip();
+      const bw = Math.max(2, W / n);
+      rows.forEach((rw, i) => {
+        if (rw.rain > 0) {
+          const rh = (Math.min(100, rw.rain) / 100) * H * 0.45;
+          ctx.fillStyle = rw.rain >= 70 ? 'rgba(59,130,246,0.30)' : 'rgba(59,130,246,0.16)';
+          ctx.fillRect(xAt(i, W), padT + H - rh, bw, rh);
+        }
+      });
+      ctx.restore();
+    }
+    drawFrameGrid(ctx, c1, tMin, tMax, v => v.toFixed(1) + '°', '#facc15', hMin, hMax, v => Math.round(v) + '%', '#38bdf8');
+    if (blLogVisible.thresh) {
+      drawHLine(ctx, W, H, thr.fanTempOn, tMin, tMax, 'rgba(244,63,94,0.75)', `Bật Quạt ${thr.fanTempOn.toFixed(1)}°`, false);
+      drawHLine(ctx, W, H, thr.fanTempOn - 1.0, tMin, tMax, 'rgba(56,189,248,0.45)', `Tắt ${(thr.fanTempOn - 1.0).toFixed(1)}°`, true);
+    }
+    if (blLogVisible.outH) drawSeries(ctx, W, H, rows.map(r => r.outH), hMin, hMax, '#94a3b8', true);
+    if (blLogVisible.roomH) drawSeries(ctx, W, H, rows.map(r => r.roomH), hMin, hMax, '#38bdf8', false);
+    if (blLogVisible.outT) drawSeries(ctx, W, H, rows.map(r => r.outT), tMin, tMax, '#fb923c', true);
+    if (blLogVisible.roomT) drawSeries(ctx, W, H, rows.map(r => r.roomT), tMin, tMax, '#facc15', false);
+
+    if (blLogHoverIdx >= 0 && blLogHoverIdx < n) {
+      const hr = rows[blLogHoverIdx];
+      drawCrosshair(ctx, c1, W, H, [
+        blLogVisible.roomT ? { v: hr.roomT, mn: tMin, mx: tMax, col: '#facc15' } : {},
+        blLogVisible.outT ? { v: hr.outT, mn: tMin, mx: tMax, col: '#fb923c' } : {},
+        blLogVisible.roomH ? { v: hr.roomH, mn: hMin, mx: hMax, col: '#38bdf8' } : {},
+        blLogVisible.outH ? { v: hr.outH, mn: hMin, mx: hMax, col: '#94a3b8' } : {}
+      ]);
+    }
+  }
+
+  // --- CHART 2: CO2 PHÒNG (SCD40) & QUẠT SENKO ---
+  {
+    const ctx = c2.getContext('2d');
+    ctx.clearRect(0, 0, c2.width, c2.height);
+    const W = c2.width - padL - padR, H = c2.height - padT - padB;
+    const co2Vals = rows.filter(r => r.co2 > 0).map(r => r.co2);
+    const [cMin, cMax] = blCalcAutoRange(
+      co2Vals.length ? [...co2Vals, 400, thr.fanCo2On, 1200] : [400, 1400],
+      400, 0.08, 350, 5000
+    );
+
+    const drawBand = (fromVal, toVal, col) => {
+      const lo = Math.max(cMin, fromVal), hi = Math.min(cMax, toVal);
+      if (hi <= lo) return;
+      const y1 = padT + H - ((hi - cMin) / (cMax - cMin)) * H;
+      const y2 = padT + H - ((lo - cMin) / (cMax - cMin)) * H;
+      ctx.fillStyle = col;
+      ctx.fillRect(padL, y1, W, Math.max(1, y2 - y1));
+    };
+    drawBand(350, 800, 'rgba(16,185,129,0.06)');
+    drawBand(800, 1200, 'rgba(245,158,11,0.07)');
+    drawBand(1200, 5000, 'rgba(244,63,94,0.09)');
+
+    // Thanh trạng thái Quạt chạy dọc đáy
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, padT, W, H); ctx.clip();
+    const bw = Math.max(2, W / n);
+    rows.forEach((rw, i) => {
+      if (rw.fan) {
+        ctx.fillStyle = 'rgba(34,211,238,0.85)';
+        ctx.fillRect(xAt(i, W), padT + H - 6, bw, 5);
+      }
+    });
+    ctx.restore();
+
+    drawFrameGrid(ctx, c2, cMin, cMax, v => String(Math.round(v)), '#c084fc', null, null, null, null);
+    if (blLogVisible.thresh) {
+      drawHLine(ctx, W, H, thr.fanCo2On, cMin, cMax, 'rgba(245,158,11,0.8)', `Bật Quạt ${thr.fanCo2On} ppm`, false);
+      drawHLine(ctx, W, H, 1200, cMin, cMax, 'rgba(244,63,94,0.75)', 'Cảnh báo 1200 ppm', true);
+    }
+    if (co2Vals.length) {
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + H);
+      grad.addColorStop(0, 'rgba(192,132,252,0.28)');
+      grad.addColorStop(1, 'rgba(192,132,252,0.02)');
+      drawSeries(ctx, W, H, rows.map(r => r.co2 > 0 ? r.co2 : null), cMin, cMax, '#c084fc', false, grad);
+    } else {
+      ctx.fillStyle = '#64748b';
+      ctx.font = '11px sans-serif';
+      ctx.fillText('Chưa có mẫu CO₂ SCD40 trong khung thời gian này', padL + 12, padT + H / 2);
+    }
+    if (blLogHoverIdx >= 0 && blLogHoverIdx < n) {
+      const hr = rows[blLogHoverIdx];
+      drawCrosshair(ctx, c2, W, H, [
+        { v: hr.co2 > 0 ? hr.co2 : null, mn: cMin, mx: cMax, col: '#c084fc' }
+      ]);
+    }
+  }
+
+  // --- CHART 3: RADAR HIỆN DIỆN (NẰM YÊN / DI CHUYỂN / CM) & ĐỘ SÁNG ĐÈN (%) ---
+  {
+    const ctx = c3.getContext('2d');
+    ctx.clearRect(0, 0, c3.width, c3.height);
+    const W = c3.width - padL - padR, H = c3.height - padT - padB;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, padT, W, H); ctx.clip();
+    const bw = Math.max(2, W / n);
+    rows.forEach((rw, i) => {
+      const x = xAt(i, W);
+      if (rw.isStatic) {
+        ctx.fillStyle = 'rgba(99,102,241,0.20)';
+        ctx.fillRect(x, padT, bw, H);
+      } else if (rw.occ) {
+        ctx.fillStyle = 'rgba(34,197,94,0.18)';
+        ctx.fillRect(x, padT, bw, H);
+      }
+    });
+    ctx.restore();
+
+    const dVals = rows.filter(r => r.occ && r.rDist > 0).map(r => r.rDist);
+    dVals.push(thr.maxDist);
+    const [dMin, dMax] = blCalcAutoRange(dVals, 100, 0.1, 0, 600);
+
+    drawFrameGrid(ctx, c3, dMin, dMax, v => Math.round(v) + 'cm', '#22d3ee', 0, 100, v => Math.round(v) + '%', '#f59e0b');
+    if (blLogVisible.thresh && blLogVisible.dist) {
+      drawHLine(ctx, W, H, thr.maxDist, dMin, dMax, 'rgba(34,211,238,0.5)', `Ngưỡng Radar ${thr.maxDist}cm`, false);
+    }
+    if (blLogVisible.lamp) {
+      drawSeries(ctx, W, H, rows.map(r => r.lampPct), 0, 100, '#f59e0b', false, 'rgba(245,158,11,0.12)');
+    }
+    if (blLogVisible.dist) {
+      drawSeries(ctx, W, H, rows.map(r => (r.occ && r.rDist > 0) ? r.rDist : null), dMin, dMax, '#22d3ee', false);
+    }
+    if (blLogHoverIdx >= 0 && blLogHoverIdx < n) {
+      const hr = rows[blLogHoverIdx];
+      drawCrosshair(ctx, c3, W, H, [
+        blLogVisible.dist ? { v: (hr.occ && hr.rDist > 0) ? hr.rDist : null, mn: dMin, mx: dMax, col: '#22d3ee' } : {},
+        blLogVisible.lamp ? { v: hr.lampPct, mn: 0, mx: 100, col: '#f59e0b' } : {}
+      ]);
+    }
+  }
+}
+
 function blDrawLogs() {
-  const c = blEl('blLogChart');
-  if (!c) return;
-  const ctx = c.getContext('2d');
   const span = parseInt(blEl('blLogSpan').value, 10) || 288;
   const rows = blCachedLogs.slice(-span);
-  ctx.clearRect(0, 0, c.width, c.height);
+  blLogActiveRows = rows;
+  if (blLogHoverIdx >= rows.length) blLogHoverIdx = -1;
+
+  blRenderLogLegends();
+  blBindLogChartEvents();
+  blRenderChartsOnly();
+
+  const statsEl = blEl('blLogStats');
+  const infoEl = blEl('blLogInfo');
+  const thr = blGetLogThresholds();
   if (rows.length >= 2) {
-    let tSum = 0, hSum = 0, tMin = 99, tMax = -99, occN = 0, lampN = 0, fanN = 0, co2Sum = 0, co2N = 0, co2Max = 0;
-    rows.forEach(r => {
-      tSum += r.t; hSum += r.h;
-      if (r.t < tMin) tMin = r.t;
-      if (r.t > tMax) tMax = r.t;
-      if (r.occ) occN++;
-      if (r.lamp) lampN++;
-      if (r.fan) fanN++;
+    let rTSum = 0, rTN = 0, rTMin = 99, rTMax = -99, oTSum = 0, oTN = 0;
+    let rHSum = 0, rHN = 0, rHMin = 100, rHMax = 0, oHSum = 0, oHN = 0;
+    let co2Sum = 0, co2N = 0, co2Max = 0, co2OverMin = 0;
+    let occMin = 0, staticMin = 0, movingMin = 0, lampMin = 0, fanMin = 0, totalMin = 0;
+    rows.forEach((r, i) => {
+      const step = blRowStepMin(rows, i);
+      totalMin += step;
+      if (r.roomT !== null) {
+        rTSum += r.roomT; rTN++;
+        if (r.roomT < rTMin) rTMin = r.roomT;
+        if (r.roomT > rTMax) rTMax = r.roomT;
+      }
+      if (r.outT !== null) { oTSum += r.outT; oTN++; }
+      if (r.roomH !== null) {
+        rHSum += r.roomH; rHN++;
+        if (r.roomH < rHMin) rHMin = r.roomH;
+        if (r.roomH > rHMax) rHMax = r.roomH;
+      }
+      if (r.outH !== null) { oHSum += r.outH; oHN++; }
       if (r.co2 > 0) {
         co2Sum += r.co2; co2N++;
         if (r.co2 > co2Max) co2Max = r.co2;
+        if (r.co2 >= thr.fanCo2On) co2OverMin += step;
       }
+      if (r.occ) {
+        occMin += step;
+        if (r.isStatic) staticMin += step;
+        else movingMin += step;
+      }
+      if (r.lamp) lampMin += step;
+      if (r.fan) fanMin += step;
     });
-    const co2Stat = co2N ? ` · CO2 ${Math.round(co2Sum / co2N)} (Đỉnh ${co2Max})` : '';
-    blEl('blLogStats').innerHTML = `
-      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Nhiệt độ TB: <b class="text-white">${(tSum / rows.length).toFixed(1)}°C</b> (${tMin.toFixed(1)}-${tMax.toFixed(1)}°C)</div>
-      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Độ ẩm / CO2: <b class="text-white">${Math.round(hSum / rows.length)}%</b><span class="text-purple-300">${co2Stat}</span></div>
-      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Có người: <b class="text-white">${Math.round(occN * 100 / rows.length)}%</b></div>
-      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Đèn / Quạt bật: <b class="text-white">${Math.round(lampN * 100 / rows.length)}% / ${Math.round(fanN * 100 / rows.length)}%</b></div>
-    `;
-    const padL = 38, padR = 38, padT = 16, padB = 30, W = c.width - padL - padR, H = c.height - padT - padB;
-    rows.forEach((rw, i) => {
-      const x = padL + (i * W) / Math.max(1, rows.length - 1), bw = Math.max(2, W / rows.length);
-      if (rw.occ) { ctx.fillStyle = 'rgba(34,197,94,0.14)'; ctx.fillRect(x, padT, bw, H); }
-      if (rw.lamp) { ctx.fillStyle = '#f59e0b'; ctx.fillRect(x, padT + H + 2, bw, 3); }
-      if (rw.fan) { ctx.fillStyle = '#00d2ff'; ctx.fillRect(x, padT + H + 6, bw, 3); }
-    });
-    ctx.strokeStyle = '#223047';
-    ctx.beginPath(); ctx.rect(padL, padT, W, H); ctx.stroke();
-    const plot = (vals, mn, mx, col) => {
-      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
-      let started = false;
-      vals.forEach((v, i) => {
-        if (v === null) { started = false; return; }
-        const x = padL + (i * W) / (vals.length - 1);
-        const y = padT + H - ((Math.max(mn, Math.min(mx, v)) - mn) / Math.max(1, mx - mn)) * H;
-        started ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-        started = true;
-      });
-      ctx.stroke();
+    const fmtM = m => {
+      const x = Math.round(m);
+      const h = Math.floor(x / 60), rm = x % 60;
+      return h > 0 ? `${h}g ${rm}p` : `${rm}p`;
     };
-    plot(rows.map(x => x.h), 20, 100, '#38bdf8');
-    plot(rows.map(x => x.t), 18, 42, '#facc15');
-    if (co2N) plot(rows.map(x => x.co2 > 0 ? x.co2 : null), 400, 2000, '#c084fc');
-    ctx.fillStyle = '#8fa1bc'; ctx.font = '11px sans-serif';
-    ctx.fillText('42°C', 4, padT + 8); ctx.fillText('18°C', 4, padT + H);
-    ctx.fillText('100%', c.width - 34, padT + 8); ctx.fillText('20%', c.width - 30, padT + H);
-    ctx.fillText(rows[0].ts.slice(5, 16), padL, c.height - 4);
-    ctx.fillText(rows[rows.length - 1].ts.slice(5, 16), c.width - padR - 74, c.height - 4);
-    blEl('blLogInfo').textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} -> ${rows[rows.length - 1].ts})`;
+    const avgRoomT = rTN ? (rTSum / rTN) : (oTN ? oTSum / oTN : 0);
+    const avgOutT = oTN ? (oTSum / oTN) : null;
+    const tDelta = (rTN && avgOutT !== null) ? (avgRoomT - avgOutT) : null;
+    const tRangeStr = rTN ? `${rTMin.toFixed(1)}–${rTMax.toFixed(1)}°C` : 'Ngoài trời';
+    const hAvg = rHN ? Math.round(rHSum / rHN) : (oHN ? Math.round(oHSum / oHN) : 0);
+    const hSub = rHN ? `${Math.round(rHMin)}–${Math.round(rHMax)}%${oHN ? ` · Ngoài ${Math.round(oHSum / oHN)}%` : ''}` : 'Ngoài trời';
+    const occPct = totalMin ? Math.round((occMin * 100) / totalMin) : 0;
+    const staticPct = totalMin ? Math.round((staticMin * 100) / totalMin) : 0;
+    const movingPct = totalMin ? Math.round((movingMin * 100) / totalMin) : 0;
+    const lampPct = totalMin ? Math.round((lampMin * 100) / totalMin) : 0;
+    const fanPct = totalMin ? Math.round((fanMin * 100) / totalMin) : 0;
+    const co2Avg = co2N ? Math.round(co2Sum / co2N) : 0;
+    const co2Cls = co2Max >= 1200 ? 'text-rose-400' : (co2Max >= 900 ? 'text-amber-300' : 'text-purple-300');
+
+    statsEl.innerHTML = `
+      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+        <div class="text-[10px] text-slate-400">Nhiệt phòng (SHT45)</div>
+        <b class="text-sm text-amber-300">${avgRoomT.toFixed(1)}°C</b>
+        <div class="text-[10px] text-slate-400">${tRangeStr}${tDelta !== null ? ` · Δ${tDelta >= 0 ? '+' : ''}${tDelta.toFixed(1)}°` : ''}</div>
+      </div>
+      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+        <div class="text-[10px] text-slate-400">Độ ẩm phòng</div>
+        <b class="text-sm text-sky-300">${hAvg}%</b>
+        <div class="text-[10px] text-slate-400">${hSub}</div>
+      </div>
+      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+        <div class="text-[10px] text-slate-400">CO₂ (SCD40)</div>
+        <b class="text-sm ${co2Cls}">${co2N ? `${co2Avg} / Đỉnh ${co2Max}` : '--'}</b>
+        <div class="text-[10px] text-slate-400">${co2N ? `>=${thr.fanCo2On}: ${fmtM(co2OverMin)}` : 'Chưa có mẫu CO₂'}</div>
+      </div>
+      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+        <div class="text-[10px] text-slate-400">Radar hiện diện</div>
+        <b class="text-sm text-emerald-300">${occPct}% có người</b>
+        <div class="text-[10px] text-slate-400">Yên ${staticPct}% · Động ${movingPct}%</div>
+      </div>
+      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+        <div class="text-[10px] text-slate-400">Đèn chính</div>
+        <b class="text-sm text-amber-200">${lampPct}%</b>
+        <div class="text-[10px] text-slate-400">Tổng ${(lampMin / 60).toFixed(1)} giờ</div>
+      </div>
+      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+        <div class="text-[10px] text-slate-400">Quạt Senko</div>
+        <b class="text-sm text-cyan-300">${fanPct}%</b>
+        <div class="text-[10px] text-slate-400">Tổng ${(fanMin / 60).toFixed(1)} giờ</div>
+      </div>
+    `;
+    const isFb = (getBedlightTransportMode() === 'firebase');
+    infoEl.textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} → ${rows[rows.length - 1].ts}) · Rê/chạm vào biểu đồ để soi đồng bộ${isFb ? ' · Cloud tối đa ~3 ngày' : ''}`;
   } else {
-    blEl('blLogStats').innerHTML = '';
-    blEl('blLogInfo').textContent = 'Chưa đủ dữ liệu trong /logs/sleep.csv';
+    statsEl.innerHTML = '';
+    infoEl.textContent = 'Chưa đủ dữ liệu trong /logs/sleep.csv';
   }
   blRenderSleepAndUsageAnalysis(blCachedLogs, blCachedSessions);
+}
+
+function blSetSleepFilter(f) {
+  blSleepFilter = f || 'ALL';
+  blRenderSleepAndUsageAnalysis(blCachedLogs, blCachedSessions);
+}
+
+function blSetHourlyMetric(m) {
+  blHourlyMetric = m || 'temp';
+  blRenderSleepAndUsageAnalysis(blCachedLogs, blCachedSessions);
+}
+
+function blDrawSleepTrendChart(sessionList) {
+  const c = blEl('blSleepTrendChart');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  const byDay = {};
+  (sessionList || []).forEach(s => {
+    const day = String(s.startTS || '').slice(0, 10);
+    if (!day || day.length < 10) return;
+    if (!byDay[day]) byDay[day] = { night: 0, nap: 0, short: 0, maxCo2: 0 };
+    if (s.type === 'NIGHT') byDay[day].night += s.durMin / 60;
+    else if (s.type === 'NAP') byDay[day].nap += s.durMin / 60;
+    else byDay[day].short += s.durMin / 60;
+    if ((s.maxCo2 || 0) > byDay[day].maxCo2) byDay[day].maxCo2 = s.maxCo2;
+  });
+  const days = Object.keys(byDay).sort().slice(-14);
+  if (!days.length) {
+    ctx.fillStyle = '#64748b'; ctx.font = '12px sans-serif';
+    ctx.fillText('Chưa có phiên ngủ nào để vẽ xu hướng 14 ngày', 24, 96);
+    return;
+  }
+  const maxTotal = Math.max(9.5, ...days.map(d => byDay[d].night + byDay[d].nap + byDay[d].short + 0.8));
+  const padL = 32, padR = 12, padT = 16, padB = 26, W = c.width - padL - padR, H = c.height - padT - padB;
+  ctx.strokeStyle = '#1e293b'; ctx.strokeRect(padL, padT, W, H);
+
+  ctx.font = '10px monospace'; ctx.fillStyle = '#64748b'; ctx.textAlign = 'right';
+  [0, 4, 8, Math.floor(maxTotal)].forEach(h => {
+    if (h > maxTotal) return;
+    const y = padT + H - (h / maxTotal) * H;
+    ctx.fillText(h + 'g', padL - 4, y + 3);
+    if (h > 0) {
+      ctx.save(); ctx.setLineDash([2, 4]); ctx.strokeStyle = 'rgba(148,163,184,0.14)';
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + W, y); ctx.stroke(); ctx.restore();
+    }
+  });
+  // Vạch mục tiêu 8 giờ
+  if (maxTotal >= 8) {
+    const y8 = padT + H - (8 / maxTotal) * H;
+    ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = 'rgba(16,185,129,0.65)';
+    ctx.beginPath(); ctx.moveTo(padL, y8); ctx.lineTo(padL + W, y8); ctx.stroke(); ctx.restore();
+  }
+
+  const slotW = W / days.length;
+  const barW = Math.max(8, Math.min(26, slotW * 0.62));
+  days.forEach((d, i) => {
+    const b = byDay[d];
+    const x = padL + i * slotW + (slotW - barW) / 2;
+    let curY = padT + H;
+    const seg = (hrs, col) => {
+      if (hrs <= 0) return;
+      const sh = (hrs / maxTotal) * H;
+      ctx.fillStyle = col;
+      ctx.fillRect(x, curY - sh, barW, sh);
+      curY -= sh;
+    };
+    seg(b.night, '#818cf8');
+    seg(b.nap, '#fbbf24');
+    seg(b.short, '#22d3ee');
+    const tot = b.night + b.nap + b.short;
+    ctx.fillStyle = '#cbd5e1'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(tot.toFixed(1), x + barW / 2, Math.max(padT + 9, curY - 4));
+    if (b.maxCo2 >= 1200) {
+      ctx.fillStyle = '#fb7185';
+      ctx.beginPath(); ctx.arc(x + barW / 2, Math.max(padT + 4, curY - 13), 3, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = '#64748b'; ctx.font = '9px monospace';
+    ctx.fillText(d.slice(8), x + barW / 2, c.height - 8);
+  });
+  ctx.textAlign = 'left';
+}
+
+function blDrawHourlyProfileChart(allRows) {
+  const c = blEl('blHourlyChart');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  const buckets = Array.from({ length: 24 }, () => ({ tSum: 0, tN: 0, cSum: 0, cN: 0, occ: 0, fan: 0, lamp: 0, n: 0 }));
+  (allRows || []).forEach(r => {
+    const dt = new Date(String(r.ts || '').replace(' ', 'T'));
+    if (isNaN(dt.getTime())) return;
+    const b = buckets[dt.getHours()];
+    b.n++;
+    const tv = r.roomT !== null ? r.roomT : r.outT;
+    if (tv !== null && isFinite(tv)) { b.tSum += tv; b.tN++; }
+    if (r.co2 > 0) { b.cSum += r.co2; b.cN++; }
+    if (r.occ) b.occ++;
+    if (r.fan) b.fan++;
+    if (r.lamp) b.lamp++;
+  });
+  const hasAny = buckets.some(b => b.n > 0);
+  if (!hasAny) {
+    ctx.fillStyle = '#64748b'; ctx.font = '12px sans-serif';
+    ctx.fillText('Chưa có đủ dữ liệu theo giờ', 24, 96);
+    return;
+  }
+
+  const thr = blGetLogThresholds();
+  const metric = blHourlyMetric;
+  const vals = buckets.map(b => {
+    if (metric === 'temp') return b.tN ? (b.tSum / b.tN) : null;
+    if (metric === 'co2') return b.cN ? (b.cSum / b.cN) : null;
+    if (metric === 'occ') return b.n ? (b.occ * 100 / b.n) : null;
+    return b.n ? (b.fan * 100 / b.n) : 0;
+  });
+  const vals2 = (metric === 'dev') ? buckets.map(b => b.n ? (b.lamp * 100 / b.n) : 0) : null;
+
+  let mn = 0, mx = 100;
+  if (metric === 'temp') [mn, mx] = blCalcAutoRange([...vals.filter(v => v !== null), thr.fanTempOn], 4, 0.14, 15, 45);
+  else if (metric === 'co2') [mn, mx] = blCalcAutoRange([...vals.filter(v => v !== null), 400, thr.fanCo2On], 350, 0.1, 350, 3000);
+
+  const padL = 38, padR = 10, padT = 16, padB = 26, W = c.width - padL - padR, H = c.height - padT - padB;
+  ctx.strokeStyle = '#1e293b'; ctx.strokeRect(padL, padT, W, H);
+  ctx.font = '10px monospace'; ctx.fillStyle = '#64748b'; ctx.textAlign = 'right';
+  for (let s = 0; s <= 3; s++) {
+    const v = mn + (s / 3) * (mx - mn);
+    const y = padT + H - (s / 3) * H;
+    const lbl = metric === 'temp' ? v.toFixed(0) + '°' : (metric === 'co2' ? String(Math.round(v)) : Math.round(v) + '%');
+    ctx.fillText(lbl, padL - 4, y + 3);
+    if (s > 0 && s < 3) {
+      ctx.save(); ctx.setLineDash([2, 4]); ctx.strokeStyle = 'rgba(148,163,184,0.14)';
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + W, y); ctx.stroke(); ctx.restore();
+    }
+  }
+
+  const slotW = W / 24;
+  for (let h = 0; h < 24; h++) {
+    const x = padL + h * slotW;
+    if (metric === 'dev') {
+      const bw = Math.max(3, slotW * 0.36);
+      const vf = vals[h] || 0, vl = vals2[h] || 0;
+      const hf = (vf / 100) * H, hl = (vl / 100) * H;
+      ctx.fillStyle = '#22d3ee'; ctx.fillRect(x + 2, padT + H - hf, bw, hf);
+      ctx.fillStyle = '#f59e0b'; ctx.fillRect(x + 2 + bw + 1, padT + H - hl, bw, hl);
+    } else if (vals[h] !== null) {
+      const bw = Math.max(5, slotW * 0.68);
+      const frac = Math.max(0.02, Math.min(1, (vals[h] - mn) / Math.max(1e-6, mx - mn)));
+      const bh = frac * H;
+      let col = '#22c55e';
+      if (metric === 'temp') col = vals[h] >= thr.fanTempOn ? '#fb7185' : '#fbbf24';
+      else if (metric === 'co2') col = vals[h] >= 1200 ? '#fb7185' : (vals[h] >= thr.fanCo2On ? '#fbbf24' : '#c084fc');
+      ctx.fillStyle = col;
+      ctx.fillRect(x + (slotW - bw) / 2, padT + H - bh, bw, bh);
+    }
+    if (h % 3 === 0) {
+      ctx.fillStyle = '#64748b'; ctx.font = '9px monospace'; ctx.textAlign = 'center';
+      ctx.fillText(h + 'h', x + slotW / 2, c.height - 8);
+    }
+  }
+  if (metric === 'temp' || metric === 'co2') {
+    const refVal = metric === 'temp' ? thr.fanTempOn : thr.fanCo2On;
+    if (refVal >= mn && refVal <= mx) {
+      const yr = padT + H - ((refVal - mn) / (mx - mn)) * H;
+      ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = 'rgba(244,63,94,0.65)';
+      ctx.beginPath(); ctx.moveTo(padL, yr); ctx.lineTo(padL + W, yr); ctx.stroke(); ctx.restore();
+    }
+  }
+  ctx.textAlign = 'left';
 }
 
 function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
@@ -2991,25 +3718,49 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
     ? nightOnly.reduce((a, b) => a + b.durMin, 0) / nightOnly.length
     : (sessionList.length ? sessionList.reduce((a, b) => a + b.durMin, 0) / sessionList.length : 0);
   const latest = sessionList[0];
+  let peakCo2Session = null;
+  sessionList.forEach(s => {
+    if ((s.maxCo2 || 0) > (peakCo2Session ? peakCo2Session.maxCo2 : 0)) peakCo2Session = s;
+  });
 
   const typeBadge = t => {
     if (t === 'NIGHT') return '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[10px]">Ngủ đêm</span>';
     if (t === 'NAP') return '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px]">Ngủ trưa</span>';
     return '<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[10px]">Ngủ ngắn</span>';
   };
+  const co2QualityHtml = (avg, mx) => {
+    if (!avg && !mx) return '<span class="text-slate-500">--</span>';
+    const cls = (mx >= 1200 || avg >= 1100) ? 'text-rose-400' : ((mx >= 900 || avg >= 800) ? 'text-amber-300' : 'text-emerald-300');
+    const bCol = (mx >= 1200 || avg >= 1100) ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+               : ((mx >= 900 || avg >= 800) ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+               : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300');
+    const bTxt = (mx >= 1200 || avg >= 1100) ? 'Bí' : ((mx >= 900 || avg >= 800) ? 'Hơi bí' : 'Tốt');
+    return `<span class="${cls}">${avg} (${mx})</span> <span class="px-1 py-0.2 rounded border text-[9px] ${bCol}">${bTxt}</span>`;
+  };
 
-  const sessionRowsHtml = sessionList.length
-    ? sessionList.slice(0, 60).map(n => `
+  const filteredSessions = sessionList.filter(s => blSleepFilter === 'ALL' || s.type === blSleepFilter);
+  const fBtn = (k, lbl) => {
+    const cnt = k === 'ALL' ? sessionList.length : sessionList.filter(s => s.type === k).length;
+    const act = (blSleepFilter === k);
+    return `<button type="button" onclick="blSetSleepFilter('${k}')" class="px-2 py-0.5 rounded-full text-[10px] border transition ${act ? 'bg-cyan-600/30 border-cyan-400 text-cyan-200 font-semibold' : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'}">${lbl} (${cnt})</button>`;
+  };
+  const hBtn = (k, lbl) => {
+    const act = (blHourlyMetric === k);
+    return `<button type="button" onclick="blSetHourlyMetric('${k}')" class="px-2 py-0.5 rounded-full text-[10px] border transition ${act ? 'bg-purple-600/30 border-purple-400 text-purple-200 font-semibold' : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'}">${lbl}</button>`;
+  };
+
+  const sessionRowsHtml = filteredSessions.length
+    ? filteredSessions.slice(0, 80).map(n => `
       <tr class="border-t border-slate-800/80">
         <td class="py-1.5 pr-2 font-mono text-slate-300 whitespace-nowrap">${blEscHtml(n.startTS.slice(5, 10))}</td>
         <td class="py-1.5 px-1.5">${typeBadge(n.type)}</td>
         <td class="py-1.5 px-2 text-cyan-300 font-medium whitespace-nowrap">${blEscHtml(n.startTS.slice(11, 16))} → ${blEscHtml(n.endTS.slice(11, 16))}</td>
         <td class="py-1.5 px-2 text-white font-semibold whitespace-nowrap">${fmtDur(n.durMin)}</td>
         <td class="py-1.5 px-2 text-amber-300 whitespace-nowrap">${n.avgTemp > 0 ? n.avgTemp.toFixed(1) + '°' : '--'}/${n.avgHum > 0 ? n.avgHum + '%' : '--'}</td>
-        <td class="py-1.5 px-2 text-purple-300 whitespace-nowrap">${n.avgCo2 > 0 ? `${n.avgCo2} (${n.maxCo2})` : '--'}</td>
+        <td class="py-1.5 px-2 whitespace-nowrap">${co2QualityHtml(n.avgCo2, n.maxCo2)}</td>
         <td class="py-1.5 pl-2 text-right text-slate-300">${n.fanPct}%</td>
       </tr>`).join('')
-    : '<tr><td colspan="7" class="py-2 text-slate-500 text-center">Chưa có phiên ngủ nào (>= 25 phút với Radar có người &amp; đèn tắt/ngủ).</td></tr>';
+    : '<tr><td colspan="7" class="py-3 text-slate-500 text-center">Không có phiên ngủ nào khớp bộ lọc.</td></tr>';
 
   const usageBarsHtml = dayKeys.slice().reverse().map(k => {
     const lh = daily[k].lampMin / 60;
@@ -3035,23 +3786,42 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
       </div>
       <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
         <div class="text-slate-400 text-[11px]">Phiên gần nhất (24/7)</div>
-        <b class="text-sm text-white">${latest ? `${latest.startTS.slice(5, 16)} (${fmtDur(latest.durMin)})` : '--'}</b>
+        <b class="text-sm text-white">${latest ? `${blEscHtml(latest.startTS.slice(5, 16))} (${fmtDur(latest.durMin)})` : '--'}</b>
       </div>
       <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
-        <div class="text-slate-400 text-[11px]">Tổng Đèn (${dayKeys.length}n)</div>
-        <b class="text-sm text-amber-300">${(weekLampMin / 60).toFixed(1)} giờ</b>
+        <div class="text-slate-400 text-[11px]">Đỉnh CO₂ lúc ngủ</div>
+        <b class="text-sm ${peakCo2Session && peakCo2Session.maxCo2 >= 1200 ? 'text-rose-400' : 'text-purple-300'}">${peakCo2Session ? `${peakCo2Session.maxCo2} ppm (${blEscHtml(peakCo2Session.startTS.slice(5, 10))})` : '--'}</b>
       </div>
       <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
-        <div class="text-slate-400 text-[11px]">Tổng Quạt (${dayKeys.length}n)</div>
-        <b class="text-sm text-cyan-300">${(weekFanMin / 60).toFixed(1)} giờ</b>
+        <div class="text-slate-400 text-[11px]">Tổng Đèn / Quạt (${dayKeys.length}n)</div>
+        <b class="text-sm text-cyan-300">${(weekLampMin / 60).toFixed(1)}g / ${(weekFanMin / 60).toFixed(1)}g</b>
+      </div>
+    </div>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+        <div class="flex flex-wrap items-center justify-between gap-1.5 mb-2">
+          <span class="font-semibold text-indigo-300">Xu hướng Giấc ngủ (14 ngày)</span>
+          <span class="text-[10px] text-slate-400"><span class="text-indigo-400">■</span> Đêm · <span class="text-amber-400">■</span> Trưa · <span class="text-cyan-400">■</span> Ngắn · <span class="text-emerald-400">┈</span> 8g · <span class="text-rose-400">●</span> CO₂&ge;1200</span>
+        </div>
+        <canvas id="blSleepTrendChart" width="480" height="190" class="w-full h-44 bg-slate-950 border border-slate-800/80 rounded-lg block"></canvas>
+      </div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+        <div class="flex flex-wrap items-center justify-between gap-1.5 mb-2">
+          <span class="font-semibold text-purple-300">Phân bố 24 khung giờ (0h–23h)</span>
+          <div class="flex flex-wrap gap-1">${hBtn('temp', 'Nhiệt °C')}${hBtn('co2', 'CO₂')}${hBtn('occ', 'Có người %')}${hBtn('dev', 'Quạt & Đèn')}</div>
+        </div>
+        <canvas id="blHourlyChart" width="480" height="190" class="w-full h-44 bg-slate-950 border border-slate-800/80 rounded-lg block"></canvas>
       </div>
     </div>
     <div class="grid grid-cols-1 lg:grid-cols-5 gap-3 text-xs">
       <div class="lg:col-span-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-        <div class="font-semibold text-emerald-400 mb-2">Lịch sử Giấc ngủ (Đêm + Trưa + Ngắn — Lưu dài hạn)</div>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <span class="font-semibold text-emerald-400">Lịch sử Giấc ngủ (Đêm + Trưa + Ngắn)</span>
+          <div class="flex flex-wrap gap-1">${fBtn('ALL', 'Tất cả')}${fBtn('NIGHT', 'Ngủ đêm')}${fBtn('NAP', 'Ngủ trưa')}${fBtn('SHORT', 'Ngủ ngắn')}</div>
+        </div>
         <div class="max-h-60 overflow-y-auto">
           <table class="w-full text-left border-collapse text-[11px]">
-            <thead><tr class="text-slate-400"><th>Ngày</th><th class="px-1.5">Loại</th><th class="px-2">Giờ</th><th class="px-2">Ngủ</th><th class="px-2">T/Ẩm</th><th class="px-2">CO2</th><th class="text-right">Quạt</th></tr></thead>
+            <thead><tr class="text-slate-400"><th>Ngày</th><th class="px-1.5">Loại</th><th class="px-2">Giờ</th><th class="px-2">Ngủ</th><th class="px-2">T/Ẩm</th><th class="px-2">CO2 (TB/Đỉnh)</th><th class="text-right">Quạt</th></tr></thead>
             <tbody>${sessionRowsHtml}</tbody>
           </table>
         </div>
@@ -3065,6 +3835,8 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
       </div>
     </div>
   `;
+  blDrawSleepTrendChart(sessionList);
+  blDrawHourlyProfileChart(allRows);
 }
 
 async function blDownloadCsv() {
