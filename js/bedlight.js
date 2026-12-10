@@ -23,6 +23,7 @@ let blDomBuilt = false;
 let blCfgInit = false;
 let blLastIrVer = '';
 let blCachedLogs = [];
+let blCachedSessions = [];
 let blSse = null;
 let blPollTimer = null;
 let blWsReconnectTimer = null;
@@ -408,6 +409,7 @@ function buildBedlightUI() {
           <div class="flex flex-wrap items-center gap-2 mt-3 text-xs">
             <button onclick="blSaveClimateSettings(false)" class="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu Auto Quạt</button>
             <button onclick="if(confirm('Khôi phục cài đặt Auto Quạt về mặc định?'))blSaveClimateSettings(true)" class="px-3.5 py-2 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định Auto</button>
+            <button onclick="blCalibrateScd40()" class="px-3.5 py-2 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white font-medium">Hiệu chuẩn SCD40 (400 ppm)</button>
             <span class="text-[11px] text-slate-400">Hysteresis tắt: -1.0°C &amp; -150 ppm (giữ tối thiểu 3 phút).</span>
           </div>
           <div id="blFanCliSaveMsg" class="text-xs text-emerald-400 mt-2"></div>
@@ -550,12 +552,14 @@ function buildBedlightUI() {
               </select>
               <button onclick="blLoadLogs()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">Tải lại</button>
               <button onclick="blDownloadCsv()" class="px-2.5 py-1 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white">Tải CSV</button>
-              <button onclick="blClearLogs()" class="px-2.5 py-1 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa nhật ký cũ</button>
+              <button onclick="blDownloadSessionsCsv()" class="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white">Tải Lịch sử Ngủ</button>
+              <button onclick="blClearLogs()" class="px-2.5 py-1 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa log thô</button>
+              <button onclick="blClearSleepSessions()" class="px-2.5 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700 text-rose-200">Xóa LS Ngủ</button>
             </div>
           </div>
           <div id="blLogStats" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs mb-3"></div>
           <canvas id="blLogChart" width="960" height="240" class="w-full h-60 bg-slate-950 border border-slate-800 rounded-xl block"></canvas>
-          <div id="blLogInfo" class="text-xs text-slate-400 mt-2">Vàng: Nhiệt độ (°C) | Xanh dương: Độ ẩm (%) | Nền xanh: Radar có người | Vạch cam: Đèn | Vạch ngọc: Quạt</div>
+          <div id="blLogInfo" class="text-xs text-slate-400 mt-2">Vàng: Nhiệt độ (°C) | Xanh dương: Độ ẩm (%) | Tím: CO2 (ppm) | Nền xanh: Có người | Vạch cam: Đèn | Vạch ngọc: Quạt</div>
           <div id="blSleepAnalysis" class="mt-3 flex flex-col gap-3"></div>
         </div>
       </div>
@@ -1106,7 +1110,8 @@ async function blPostForm(path, obj) {
       return r;
     }
     if (path === 'gifs/play') return blSendFirebaseCmd({ op: 'gif_play', name: obj.name });
-    if (path === 'logs/clear') return blSendFirebaseCmd({ op: 'logs_clear' });
+    if (path === 'logs/clear') return blSendFirebaseCmd({ op: 'logs_clear', scope: obj.scope || 'raw' });
+    if (path === 'scd40/calibrate') return blSendFirebaseCmd({ op: 'scd40_frc' });
     if (path === 'health/clear') return blSendFirebaseCmd({ op: 'health_clear' });
     if (path === 'gifs/delete') {
       alert('Xóa file GIF trên thẻ SD chỉ thực hiện khi mở trực tiếp http://' + getBedlightFallbackHost() + ' trong Wi-Fi nhà.');
@@ -2419,6 +2424,19 @@ async function blSaveClimateSettings(reset) {
   }
 }
 
+async function blCalibrateScd40() {
+  if (!confirm('Đưa cụm cảm biến ra nơi thoáng ngoài trời (~400 ppm) khoảng 2-3 phút rồi bấm OK để hiệu chuẩn SCD40?')) return;
+  try {
+    const r = await blPostForm('scd40/calibrate', {});
+    const ok = !r || r.ok !== false;
+    blEl('blFanCliSaveMsg').textContent = ok
+      ? 'Đã gửi lệnh hiệu chuẩn SCD40 (400 ppm) sang node FFT!'
+      : 'Lỗi gửi lệnh hiệu chuẩn!';
+  } catch (e) {
+    blEl('blFanCliSaveMsg').textContent = 'Lỗi hiệu chuẩn SCD40: ' + (e.message || e);
+  }
+}
+
 async function blSaveSlots() {
   const body = {
     s0: Number(blEl('blSlot0').value),
@@ -2749,28 +2767,58 @@ async function blLoadLogs() {
   try {
     const mode = getBedlightTransportMode();
     let txt = '';
+    let sTxt = '';
     if (mode === 'firebase') {
       const r = await blFetchWithTimeout(blGetFirebaseBase() + '/logs.json', { cache: 'no-store' }, 6000);
       const d = await r.json();
       txt = (d && d.csv) ? String(d.csv) : '';
+      sTxt = (d && d.sessions) ? String(d.sessions) : '';
     } else {
-      const r = await blFetch('logs');
-      txt = await r.text();
+      const [r1, r2] = await Promise.all([blFetch('logs'), blFetch('sleep_sessions').catch(() => null)]);
+      txt = await r1.text();
+      if (r2 && r2.ok) sTxt = await r2.text();
     }
     blCachedLogs = txt.trim().split('\n').slice(1).filter(Boolean).map(l => {
       const p = l.split(',');
       const rs = (p[4] || '').trim();
       const lampBr = parseInt(p[6], 10) || 0;
+      const outT = parseFloat(p[1]) || 0;
+      const outH = parseFloat(p[2]) || 0;
+      const rt = (p.length >= 9 && p[8].trim() !== '') ? parseFloat(p[8]) : NaN;
+      const rh = (p.length >= 10 && p[9].trim() !== '') ? parseFloat(p[9]) : NaN;
+      const co2 = (p.length >= 11 && p[10].trim() !== '') ? (parseInt(p[10], 10) || 0) : 0;
       return {
         ts: p[0],
-        t: parseFloat(p[1]) || 0,
-        h: parseFloat(p[2]) || 0,
+        t: isNaN(rt) ? outT : rt,
+        h: isNaN(rh) ? outH : rh,
+        co2,
         occ: !!(rs && rs !== 'NONE' && rs !== '0'),
         lampBr,
         lamp: lampBr > 0,
         fan: (parseInt(p[7], 10) || 0) > 0
       };
     });
+    blCachedSessions = sTxt.trim().split('\n').slice(1).filter(Boolean).map(l => {
+      const p = l.split(',');
+      if (p.length < 4) return null;
+      const sMs = new Date(String(p[0] || '').replace(' ', 'T')).getTime();
+      const eMs = new Date(String(p[1] || '').replace(' ', 'T')).getTime();
+      if (isNaN(sMs) || isNaN(eMs)) return null;
+      return {
+        startTS: p[0],
+        endTS: p[1],
+        sMs,
+        eMs,
+        durMin: parseInt(p[2], 10) || 0,
+        type: String(p[3] || 'SHORT').trim(),
+        avgTemp: parseFloat(p[4]) || 0,
+        avgHum: parseInt(p[5], 10) || 0,
+        avgCo2: parseInt(p[6], 10) || 0,
+        maxCo2: parseInt(p[7], 10) || 0,
+        fanPct: parseInt(p[8], 10) || 0,
+        saved: true
+      };
+    }).filter(Boolean);
     blDrawLogs();
   } catch (e) {}
 }
@@ -2782,69 +2830,75 @@ function blDrawLogs() {
   const span = parseInt(blEl('blLogSpan').value, 10) || 288;
   const rows = blCachedLogs.slice(-span);
   ctx.clearRect(0, 0, c.width, c.height);
-  if (rows.length < 2) {
+  if (rows.length >= 2) {
+    let tSum = 0, hSum = 0, tMin = 99, tMax = -99, occN = 0, lampN = 0, fanN = 0, co2Sum = 0, co2N = 0, co2Max = 0;
+    rows.forEach(r => {
+      tSum += r.t; hSum += r.h;
+      if (r.t < tMin) tMin = r.t;
+      if (r.t > tMax) tMax = r.t;
+      if (r.occ) occN++;
+      if (r.lamp) lampN++;
+      if (r.fan) fanN++;
+      if (r.co2 > 0) {
+        co2Sum += r.co2; co2N++;
+        if (r.co2 > co2Max) co2Max = r.co2;
+      }
+    });
+    const co2Stat = co2N ? ` · CO2 ${Math.round(co2Sum / co2N)} (Đỉnh ${co2Max})` : '';
+    blEl('blLogStats').innerHTML = `
+      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Nhiệt độ TB: <b class="text-white">${(tSum / rows.length).toFixed(1)}°C</b> (${tMin.toFixed(1)}-${tMax.toFixed(1)}°C)</div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Độ ẩm / CO2: <b class="text-white">${Math.round(hSum / rows.length)}%</b><span class="text-purple-300">${co2Stat}</span></div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Có người: <b class="text-white">${Math.round(occN * 100 / rows.length)}%</b></div>
+      <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Đèn / Quạt bật: <b class="text-white">${Math.round(lampN * 100 / rows.length)}% / ${Math.round(fanN * 100 / rows.length)}%</b></div>
+    `;
+    const padL = 38, padR = 38, padT = 16, padB = 30, W = c.width - padL - padR, H = c.height - padT - padB;
+    rows.forEach((rw, i) => {
+      const x = padL + (i * W) / Math.max(1, rows.length - 1), bw = Math.max(2, W / rows.length);
+      if (rw.occ) { ctx.fillStyle = 'rgba(34,197,94,0.14)'; ctx.fillRect(x, padT, bw, H); }
+      if (rw.lamp) { ctx.fillStyle = '#f59e0b'; ctx.fillRect(x, padT + H + 2, bw, 3); }
+      if (rw.fan) { ctx.fillStyle = '#00d2ff'; ctx.fillRect(x, padT + H + 6, bw, 3); }
+    });
+    ctx.strokeStyle = '#223047';
+    ctx.beginPath(); ctx.rect(padL, padT, W, H); ctx.stroke();
+    const plot = (vals, mn, mx, col) => {
+      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
+      let started = false;
+      vals.forEach((v, i) => {
+        if (v === null) { started = false; return; }
+        const x = padL + (i * W) / (vals.length - 1);
+        const y = padT + H - ((Math.max(mn, Math.min(mx, v)) - mn) / Math.max(1, mx - mn)) * H;
+        started ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+        started = true;
+      });
+      ctx.stroke();
+    };
+    plot(rows.map(x => x.h), 20, 100, '#38bdf8');
+    plot(rows.map(x => x.t), 18, 42, '#facc15');
+    if (co2N) plot(rows.map(x => x.co2 > 0 ? x.co2 : null), 400, 2000, '#c084fc');
+    ctx.fillStyle = '#8fa1bc'; ctx.font = '11px sans-serif';
+    ctx.fillText('42°C', 4, padT + 8); ctx.fillText('18°C', 4, padT + H);
+    ctx.fillText('100%', c.width - 34, padT + 8); ctx.fillText('20%', c.width - 30, padT + H);
+    ctx.fillText(rows[0].ts.slice(5, 16), padL, c.height - 4);
+    ctx.fillText(rows[rows.length - 1].ts.slice(5, 16), c.width - padR - 74, c.height - 4);
+    blEl('blLogInfo').textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} -> ${rows[rows.length - 1].ts})`;
+  } else {
     blEl('blLogStats').innerHTML = '';
     blEl('blLogInfo').textContent = 'Chưa đủ dữ liệu trong /logs/sleep.csv';
-    return;
   }
-  let tSum = 0, hSum = 0, tMin = 99, tMax = -99, occN = 0, lampN = 0, fanN = 0;
-  rows.forEach(r => {
-    tSum += r.t; hSum += r.h;
-    if (r.t < tMin) tMin = r.t;
-    if (r.t > tMax) tMax = r.t;
-    if (r.occ) occN++;
-    if (r.lamp) lampN++;
-    if (r.fan) fanN++;
-  });
-  blEl('blLogStats').innerHTML = `
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Nhiệt độ TB: <b class="text-white">${(tSum / rows.length).toFixed(1)}°C</b> (${tMin.toFixed(1)}-${tMax.toFixed(1)}°C)</div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Độ ẩm TB: <b class="text-white">${Math.round(hSum / rows.length)}%</b></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Có người: <b class="text-white">${Math.round(occN * 100 / rows.length)}%</b></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Đèn / Quạt bật: <b class="text-white">${Math.round(lampN * 100 / rows.length)}% / ${Math.round(fanN * 100 / rows.length)}%</b></div>
-  `;
-  const padL = 38, padR = 38, padT = 16, padB = 30, W = c.width - padL - padR, H = c.height - padT - padB;
-  rows.forEach((rw, i) => {
-    const x = padL + (i * W) / Math.max(1, rows.length - 1), bw = Math.max(2, W / rows.length);
-    if (rw.occ) { ctx.fillStyle = 'rgba(34,197,94,0.14)'; ctx.fillRect(x, padT, bw, H); }
-    if (rw.lamp) { ctx.fillStyle = '#f59e0b'; ctx.fillRect(x, padT + H + 2, bw, 3); }
-    if (rw.fan) { ctx.fillStyle = '#00d2ff'; ctx.fillRect(x, padT + H + 6, bw, 3); }
-  });
-  ctx.strokeStyle = '#223047';
-  ctx.beginPath(); ctx.rect(padL, padT, W, H); ctx.stroke();
-  const plot = (vals, mn, mx, col) => {
-    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
-    vals.forEach((v, i) => {
-      const x = padL + (i * W) / (vals.length - 1);
-      const y = padT + H - ((Math.max(mn, Math.min(mx, v)) - mn) / Math.max(1, mx - mn)) * H;
-      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-    });
-    ctx.stroke();
-  };
-  plot(rows.map(x => x.h), 20, 100, '#38bdf8');
-  plot(rows.map(x => x.t), 18, 42, '#facc15');
-  ctx.fillStyle = '#8fa1bc'; ctx.font = '11px sans-serif';
-  ctx.fillText('42°C', 4, padT + 8); ctx.fillText('18°C', 4, padT + H);
-  ctx.fillText('100%', c.width - 34, padT + 8); ctx.fillText('20%', c.width - 30, padT + H);
-  ctx.fillText(rows[0].ts.slice(5, 16), padL, c.height - 4);
-  ctx.fillText(rows[rows.length - 1].ts.slice(5, 16), c.width - padR - 74, c.height - 4);
-  blEl('blLogInfo').textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} -> ${rows[rows.length - 1].ts})`;
-  blRenderSleepAndUsageAnalysis(blCachedLogs);
+  blRenderSleepAndUsageAnalysis(blCachedLogs, blCachedSessions);
 }
 
-function blRenderSleepAndUsageAnalysis(allRows) {
+function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
   const host = blEl('blSleepAnalysis');
   if (!host) return;
-  if (!allRows || allRows.length < 2) {
-    host.innerHTML = '';
-    return;
-  }
 
   const daily = {};
-  const nights = {};
+  const blocks = [];
+  let curBlk = null;
   const pad2 = n => String(n).padStart(2, '0');
-  const fmtHm = ms => {
+  const fmtDt = ms => {
     const d = new Date(ms);
-    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   };
   const fmtDur = mins => {
     const m = Math.max(0, Math.round(mins));
@@ -2852,9 +2906,10 @@ function blRenderSleepAndUsageAnalysis(allRows) {
     return h > 0 ? `${h}g ${rm}p` : `${rm}p`;
   };
 
-  allRows.forEach((rw, i) => {
+  (allRows || []).forEach((rw, i) => {
     const dt = new Date(String(rw.ts || '').replace(' ', 'T'));
     if (isNaN(dt.getTime())) return;
+    const ms = dt.getTime();
     let stepMin = 5;
     if (i > 0) {
       const prevDt = new Date(String(allRows[i - 1].ts || '').replace(' ', 'T'));
@@ -2870,46 +2925,56 @@ function blRenderSleepAndUsageAnalysis(allRows) {
     daily[dayKey].tSum += rw.t;
     daily[dayKey].n += 1;
 
-    const hr = dt.getHours() + dt.getMinutes() / 60;
-    if (hr >= 20 || hr <= 11.5) {
-      const nDt = new Date(dt);
-      if (hr <= 11.5) nDt.setDate(nDt.getDate() - 1);
-      const nKey = `${nDt.getFullYear()}-${pad2(nDt.getMonth() + 1)}-${pad2(nDt.getDate())}`;
-      if (!nights[nKey]) nights[nKey] = { pts: [], tSum: 0, n: 0 };
-      if (rw.occ && (rw.lampBr || 0) <= 65) {
-        nights[nKey].pts.push({ t: dt.getTime(), temp: rw.t });
+    // Quét 24/7 (cả đêm, ngủ trưa, ngủ ngắn) miễn có người và đèn tắt/ngủ dịu
+    if (rw.occ && (rw.lampBr || 0) <= 65) {
+      if (curBlk && (ms - curBlk.eMs) <= 20 * 60000) {
+        curBlk.eMs = ms;
+        curBlk.tSum += rw.t;
+        curBlk.hSum += rw.h;
+        curBlk.n += 1;
+        if (rw.co2 > 0) {
+          curBlk.cSum += rw.co2;
+          curBlk.cN += 1;
+          if (rw.co2 > curBlk.cMax) curBlk.cMax = rw.co2;
+        }
+        if (rw.fan) curBlk.fN += 1;
+      } else {
+        if (curBlk) blocks.push(curBlk);
+        curBlk = {
+          sMs: ms, eMs: ms, tSum: rw.t, hSum: rw.h, n: 1,
+          cSum: rw.co2 > 0 ? rw.co2 : 0, cN: rw.co2 > 0 ? 1 : 0, cMax: rw.co2 || 0,
+          fN: rw.fan ? 1 : 0
+        };
       }
-      nights[nKey].tSum += rw.t;
-      nights[nKey].n += 1;
     }
   });
+  if (curBlk) blocks.push(curBlk);
 
-  const nightList = Object.keys(nights).sort().slice(-7).reverse().map(k => {
-    const pts = nights[k].pts;
-    if (pts.length < 2) return null;
-    let best = null, cur = { s: pts[0].t, e: pts[0].t, tSum: pts[0].temp, c: 1 };
-    for (let i = 1; i < pts.length; i++) {
-      if ((pts[i].t - cur.e) <= 20 * 60000) {
-        cur.e = pts[i].t;
-        cur.tSum += pts[i].temp;
-        cur.c += 1;
-      } else {
-        if (!best || (cur.e - cur.s) > (best.e - best.s)) best = cur;
-        cur = { s: pts[i].t, e: pts[i].t, tSum: pts[i].temp, c: 1 };
-      }
-    }
-    if (!best || (cur.e - cur.s) > (best.e - best.s)) best = cur;
-    const durMin = Math.round((best.e - best.s) / 60000);
-    if (durMin < 30) return null;
-    return {
-      date: k,
-      bed: fmtHm(best.s),
-      wake: fmtHm(best.e),
+  const sessionList = (savedSessions || []).map(s => Object.assign({}, s));
+  blocks.forEach(b => {
+    const durMin = Math.round((b.eMs - b.sMs) / 60000);
+    if (durMin < 25) return;
+    const dup = sessionList.some(m => !(b.eMs < m.sMs - 15 * 60000 || b.sMs > m.eMs + 15 * 60000));
+    if (dup) return;
+    const stH = new Date(b.sMs).getHours();
+    const type = (durMin >= 240 || stH >= 20 || stH <= 5) ? 'NIGHT'
+               : ((stH >= 11 && stH <= 16) ? 'NAP' : 'SHORT');
+    sessionList.push({
+      startTS: fmtDt(b.sMs),
+      endTS: fmtDt(b.eMs),
+      sMs: b.sMs,
+      eMs: b.eMs,
       durMin,
-      shortNap: durMin < 90,
-      avgTemp: (best.tSum / best.c).toFixed(1)
-    };
-  }).filter(Boolean);
+      type,
+      avgTemp: b.tSum / b.n,
+      avgHum: Math.round(b.hSum / b.n),
+      avgCo2: b.cN ? Math.round(b.cSum / b.cN) : 0,
+      maxCo2: b.cMax,
+      fanPct: Math.round((b.fN * 100) / b.n),
+      saved: false
+    });
+  });
+  sessionList.sort((a, b) => b.sMs - a.sMs);
 
   const dayKeys = Object.keys(daily).sort().slice(-7);
   let weekLampMin = 0, weekFanMin = 0, maxBarH = 1;
@@ -2920,22 +2985,31 @@ function blRenderSleepAndUsageAnalysis(allRows) {
     if (lh > maxBarH) maxBarH = lh;
     if (fh > maxBarH) maxBarH = fh;
   });
-  const fullNights = nightList.filter(x => !x.shortNap);
-  const avgSleepMin = fullNights.length
-    ? fullNights.reduce((a, b) => a + b.durMin, 0) / fullNights.length
-    : (nightList.length ? nightList.reduce((a, b) => a + b.durMin, 0) / nightList.length : 0);
-  const latestNight = nightList[0];
 
-  const nightRowsHtml = nightList.length
-    ? nightList.map(n => `
+  const nightOnly = sessionList.filter(x => x.type === 'NIGHT' || x.durMin >= 180);
+  const avgSleepMin = nightOnly.length
+    ? nightOnly.reduce((a, b) => a + b.durMin, 0) / nightOnly.length
+    : (sessionList.length ? sessionList.reduce((a, b) => a + b.durMin, 0) / sessionList.length : 0);
+  const latest = sessionList[0];
+
+  const typeBadge = t => {
+    if (t === 'NIGHT') return '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[10px]">Ngủ đêm</span>';
+    if (t === 'NAP') return '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px]">Ngủ trưa</span>';
+    return '<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[10px]">Ngủ ngắn</span>';
+  };
+
+  const sessionRowsHtml = sessionList.length
+    ? sessionList.slice(0, 60).map(n => `
       <tr class="border-t border-slate-800/80">
-        <td class="py-1.5 pr-2 font-mono text-slate-300">${n.date.slice(5)}</td>
-        <td class="py-1.5 px-2 text-cyan-300 font-medium">${n.bed}</td>
-        <td class="py-1.5 px-2 text-emerald-300 font-medium">${n.wake}</td>
-        <td class="py-1.5 px-2 text-white font-semibold">${fmtDur(n.durMin)}${n.shortNap ? ' <span class="text-[10px] text-amber-400">(Ngắn)</span>' : ''}</td>
-        <td class="py-1.5 pl-2 text-right text-amber-300">${n.avgTemp}°C</td>
+        <td class="py-1.5 pr-2 font-mono text-slate-300 whitespace-nowrap">${blEscHtml(n.startTS.slice(5, 10))}</td>
+        <td class="py-1.5 px-1.5">${typeBadge(n.type)}</td>
+        <td class="py-1.5 px-2 text-cyan-300 font-medium whitespace-nowrap">${blEscHtml(n.startTS.slice(11, 16))} → ${blEscHtml(n.endTS.slice(11, 16))}</td>
+        <td class="py-1.5 px-2 text-white font-semibold whitespace-nowrap">${fmtDur(n.durMin)}</td>
+        <td class="py-1.5 px-2 text-amber-300 whitespace-nowrap">${n.avgTemp > 0 ? n.avgTemp.toFixed(1) + '°' : '--'}/${n.avgHum > 0 ? n.avgHum + '%' : '--'}</td>
+        <td class="py-1.5 px-2 text-purple-300 whitespace-nowrap">${n.avgCo2 > 0 ? `${n.avgCo2} (${n.maxCo2})` : '--'}</td>
+        <td class="py-1.5 pl-2 text-right text-slate-300">${n.fanPct}%</td>
       </tr>`).join('')
-    : '<tr><td colspan="5" class="py-2 text-slate-500 text-center">Chưa có đủ dữ liệu ban đêm (20h - 11h30) để ước lượng giấc ngủ.</td></tr>';
+    : '<tr><td colspan="7" class="py-2 text-slate-500 text-center">Chưa có phiên ngủ nào (>= 25 phút với Radar có người &amp; đèn tắt/ngủ).</td></tr>';
 
   const usageBarsHtml = dayKeys.slice().reverse().map(k => {
     const lh = daily[k].lampMin / 60;
@@ -2956,12 +3030,12 @@ function blRenderSleepAndUsageAnalysis(allRows) {
   host.innerHTML = `
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
       <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
-        <div class="text-slate-400 text-[11px]">Ngủ TB / đêm</div>
+        <div class="text-slate-400 text-[11px]">Ngủ TB / đêm (${sessionList.length} phiên)</div>
         <b class="text-sm text-emerald-300">${avgSleepMin > 0 ? fmtDur(avgSleepMin) : '--'}</b>
       </div>
       <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
-        <div class="text-slate-400 text-[11px]">Đêm gần nhất</div>
-        <b class="text-sm text-white">${latestNight ? `${latestNight.bed} → ${latestNight.wake}` : '--'}</b>
+        <div class="text-slate-400 text-[11px]">Phiên gần nhất (24/7)</div>
+        <b class="text-sm text-white">${latest ? `${latest.startTS.slice(5, 16)} (${fmtDur(latest.durMin)})` : '--'}</b>
       </div>
       <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
         <div class="text-slate-400 text-[11px]">Tổng Đèn (${dayKeys.length}n)</div>
@@ -2972,17 +3046,17 @@ function blRenderSleepAndUsageAnalysis(allRows) {
         <b class="text-sm text-cyan-300">${(weekFanMin / 60).toFixed(1)} giờ</b>
       </div>
     </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-        <div class="font-semibold text-emerald-400 mb-2">Ước lượng Giấc ngủ gần đây</div>
-        <div class="overflow-x-auto">
+    <div class="grid grid-cols-1 lg:grid-cols-5 gap-3 text-xs">
+      <div class="lg:col-span-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+        <div class="font-semibold text-emerald-400 mb-2">Lịch sử Giấc ngủ (Đêm + Trưa + Ngắn — Lưu dài hạn)</div>
+        <div class="max-h-60 overflow-y-auto">
           <table class="w-full text-left border-collapse text-[11px]">
-            <thead><tr class="text-slate-400"><th>Đêm</th><th class="px-2">Ngủ</th><th class="px-2">Dậy</th><th class="px-2">Thời lượng</th><th class="text-right">Nhiệt độ</th></tr></thead>
-            <tbody>${nightRowsHtml}</tbody>
+            <thead><tr class="text-slate-400"><th>Ngày</th><th class="px-1.5">Loại</th><th class="px-2">Giờ</th><th class="px-2">Ngủ</th><th class="px-2">T/Ẩm</th><th class="px-2">CO2</th><th class="text-right">Quạt</th></tr></thead>
+            <tbody>${sessionRowsHtml}</tbody>
           </table>
         </div>
       </div>
-      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+      <div class="lg:col-span-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
         <div class="flex items-center justify-between mb-2">
           <span class="font-semibold text-cyan-400">Thời gian bật Đèn / Quạt (7 ngày)</span>
           <span class="text-[10px] text-slate-400"><span class="text-amber-400">■</span> Đèn &nbsp;<span class="text-cyan-400">■</span> Quạt</span>
@@ -3012,10 +3086,37 @@ async function blDownloadCsv() {
   URL.revokeObjectURL(url);
 }
 
+async function blDownloadSessionsCsv() {
+  let txt = '';
+  if (getBedlightTransportMode() === 'firebase') {
+    const r = await blFetchWithTimeout(blGetFirebaseBase() + '/logs.json', { cache: 'no-store' }, 6000);
+    const d = await r.json();
+    txt = (d && d.sessions) ? String(d.sessions) : '';
+  } else {
+    const r = await blFetch('sleep_sessions?download=1');
+    txt = await r.text();
+  }
+  const blob = new Blob([txt], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'sleep_sessions.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 async function blClearLogs() {
-  if (confirm('Xóa toàn bộ tệp /logs/sleep.csv trên thẻ SD?')) {
-    await blPostForm('logs/clear', {});
+  if (confirm('Xóa tệp log thô /logs/sleep.csv (vẫn giữ nguyên lịch sử giấc ngủ đã lưu)?')) {
+    await blPostForm('logs/clear', { scope: 'raw' });
     blCachedLogs = [];
+    blDrawLogs();
+  }
+}
+
+async function blClearSleepSessions() {
+  if (confirm('Xóa toàn bộ lịch sử các giấc ngủ đã lưu (/logs/sleep_sessions.csv)?')) {
+    await blPostForm('logs/clear', { scope: 'sessions' });
+    blCachedSessions = [];
     blDrawLogs();
   }
 }
