@@ -32,6 +32,8 @@ async function blLoadLogs() {
       const roomT = isNaN(rtRaw) ? null : rtRaw;
       const roomH = isNaN(rhRaw) ? null : rhRaw;
       const co2 = (p.length >= 11 && p[10].trim() !== '') ? (parseInt(p[10], 10) || 0) : 0;
+      const moveEng = (p.length >= 12 && p[11].trim() !== '') ? (parseInt(p[11], 10) || 0) : null;
+      const sleepState = (p.length >= 13 && p[12].trim() !== '') ? (parseInt(p[12], 10) || 0) : null;
       return {
         ts: (p[0] || '').trim(),
         outT,
@@ -46,6 +48,8 @@ async function blLoadLogs() {
         t: roomT !== null ? roomT : (outT !== null ? outT : 0),
         h: roomH !== null ? roomH : (outH !== null ? outH : 0),
         co2,
+        moveEng,
+        sleepState,
         occ: !!(rs && rs !== 'NONE' && rs !== '0'),
         lampBr,
         lampPct: Math.round(Math.min(255, Math.max(0, lampBr)) * 100 / 255),
@@ -59,6 +63,7 @@ async function blLoadLogs() {
       const sMs = new Date(String(p[0] || '').replace(' ', 'T')).getTime();
       const eMs = new Date(String(p[1] || '').replace(' ', 'T')).getTime();
       if (isNaN(sMs) || isNaN(eMs)) return null;
+      const stillPct = (p.length >= 10 && p[9].trim() !== '') ? parseInt(p[9], 10) : null;
       return {
         startTS: p[0],
         endTS: p[1],
@@ -71,6 +76,7 @@ async function blLoadLogs() {
         avgCo2: parseInt(p[6], 10) || 0,
         maxCo2: parseInt(p[7], 10) || 0,
         fanPct: parseInt(p[8], 10) || 0,
+        stillPct,
         saved: true
       };
     }).filter(Boolean);
@@ -86,7 +92,13 @@ function blGetLogThresholds() {
   const fanTempOn = (tEl && tEl.value !== '' && !isNaN(parseFloat(tEl.value))) ? parseFloat(tEl.value) : blLastThresholds.fanTempOn;
   const fanCo2On = (cEl && cEl.value !== '' && !isNaN(parseInt(cEl.value, 10))) ? parseInt(cEl.value, 10) : blLastThresholds.fanCo2On;
   const maxDist = (dEl && dEl.value !== '' && !isNaN(parseInt(dEl.value, 10))) ? parseInt(dEl.value, 10) : blLastThresholds.maxDist;
-  return { fanTempOn, fanCo2On, maxDist };
+  return {
+    fanTempOn,
+    fanCo2On,
+    maxDist,
+    sleepMinDist: blLastThresholds.sleepMinDist || 0,
+    sleepMaxDist: blLastThresholds.sleepMaxDist || 0
+  };
 }
 
 function blCalcAutoRange(vals, minSpan, padFrac, clampMin, clampMax) {
@@ -145,6 +157,8 @@ function blRenderLogLegends() {
   if (l3) {
     l3.innerHTML = mkChip('dist', 'Khoảng cách', '#22d3ee', false)
       + mkChip('lamp', 'Đèn %', '#f59e0b', false)
+      + mkChip('moveEng', 'MoveEng', '#fb7185', true)
+      + `<span class="px-1.5 py-0.5 rounded bg-purple-500/25 border border-purple-500/50 text-purple-300">Đang ngủ</span>`
       + `<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300">Nằm yên</span>`
       + `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300">Di chuyển</span>`;
   }
@@ -216,6 +230,7 @@ function blShowChartTooltip(rw, clientX, clientY) {
   const wrap = blEl('blChartsWrap');
   if (!tip || !wrap || !rw) return;
   const rStateTxt = rw.isStatic ? 'Nằm yên (STATIC)' : (rw.isMoving ? 'Di chuyển' : 'Không người');
+  const slpTxt = rw.sleepState === 2 ? ' · Đang ngủ' : (rw.sleepState === 1 ? ' · Vào giấc' : (rw.sleepState === 3 ? ' · Chờ dậy' : ''));
   const co2Col = rw.co2 >= 1200 ? 'text-rose-400' : (rw.co2 >= 800 ? 'text-amber-300' : (rw.co2 > 0 ? 'text-emerald-300' : 'text-slate-400'));
   const co2Label = rw.co2 > 0 ? `${rw.co2} ppm` : '--';
   tip.innerHTML = `
@@ -223,8 +238,8 @@ function blShowChartTooltip(rw, clientX, clientY) {
     <div class="flex justify-between gap-2"><span class="text-slate-400">Phòng (SHT45):</span><b class="text-amber-300">${rw.roomT !== null ? rw.roomT.toFixed(1) + '°C' : '--'} · ${rw.roomH !== null ? rw.roomH.toFixed(0) + '%' : '--'}</b></div>
     <div class="flex justify-between gap-2"><span class="text-slate-400">Ngoài / Mưa:</span><span class="text-orange-300">${rw.outT !== null ? rw.outT.toFixed(1) + '°C' : '--'} · ${rw.outH !== null ? Math.round(rw.outH) + '%' : '--'} · ${rw.rain}%</span></div>
     <div class="flex justify-between gap-2"><span class="text-slate-400">CO₂ / Quạt:</span><b class="${co2Col}">${co2Label}</b> <span class="${rw.fan ? 'text-cyan-300' : 'text-slate-500'}">(${rw.fan ? 'Quạt BẬT' : 'Tắt'})</span></div>
-    <div class="flex justify-between gap-2"><span class="text-slate-400">Radar:</span><span class="text-emerald-300">${rStateTxt}${rw.occ ? ` (${rw.rDist}cm)` : ''}</span></div>
-    <div class="flex justify-between gap-2"><span class="text-slate-400">Đèn chính:</span><span class="text-amber-200">${rw.lampPct}% (${rw.lampBr}/255)</span></div>
+    <div class="flex justify-between gap-2"><span class="text-slate-400">Radar:</span><span class="text-emerald-300">${rStateTxt}${rw.occ ? ` (${rw.rDist}cm)` : ''}${rw.moveEng !== null ? ` · M:${rw.moveEng}` : ''}</span></div>
+    <div class="flex justify-between gap-2"><span class="text-slate-400">Đèn / Ngủ:</span><span class="text-amber-200">${rw.lampPct}% (${rw.lampBr}/255)${slpTxt}</span></div>
   `;
   tip.classList.remove('hidden');
   const wr = wrap.getBoundingClientRect();
@@ -497,11 +512,17 @@ function blRenderChartsOnly() {
     const bw = Math.max(2, W / n);
     rows.forEach((rw, i) => {
       const x = xAt(i, W);
-      if (rw.isStatic) {
-        ctx.fillStyle = 'rgba(99,102,241,0.20)';
+      if (rw.sleepState === 2 || rw.sleepState === 3) {
+        ctx.fillStyle = 'rgba(168,85,247,0.28)';
+        ctx.fillRect(x, padT, bw, H);
+      } else if (rw.sleepState === 1) {
+        ctx.fillStyle = 'rgba(99,102,241,0.16)';
+        ctx.fillRect(x, padT, bw, H);
+      } else if (rw.isStatic) {
+        ctx.fillStyle = 'rgba(99,102,241,0.18)';
         ctx.fillRect(x, padT, bw, H);
       } else if (rw.occ) {
-        ctx.fillStyle = 'rgba(34,197,94,0.18)';
+        ctx.fillStyle = 'rgba(34,197,94,0.16)';
         ctx.fillRect(x, padT, bw, H);
       }
     });
@@ -509,14 +530,20 @@ function blRenderChartsOnly() {
 
     const dVals = rows.filter(r => r.occ && r.rDist > 0).map(r => r.rDist);
     dVals.push(thr.maxDist);
+    if (thr.sleepMaxDist > 0) dVals.push(thr.sleepMaxDist);
     const [dMin, dMax] = blCalcAutoRange(dVals, 100, 0.1, 0, 600);
 
     drawFrameGrid(ctx, c3, dMin, dMax, v => Math.round(v) + 'cm', '#22d3ee', 0, 100, v => Math.round(v) + '%', '#f59e0b');
     if (blLogVisible.thresh && blLogVisible.dist) {
       drawHLine(ctx, W, H, thr.maxDist, dMin, dMax, 'rgba(34,211,238,0.5)', `Ngưỡng Radar ${thr.maxDist}cm`, false);
+      if (thr.sleepMaxDist > 0) drawHLine(ctx, W, H, thr.sleepMaxDist, dMin, dMax, 'rgba(168,85,247,0.65)', `Giường <=${thr.sleepMaxDist}cm`, true);
+      if (thr.sleepMinDist > 0) drawHLine(ctx, W, H, thr.sleepMinDist, dMin, dMax, 'rgba(168,85,247,0.45)', `Giường >=${thr.sleepMinDist}cm`, true);
     }
     if (blLogVisible.lamp) {
       drawSeries(ctx, W, H, rows.map(r => r.lampPct), 0, 100, '#f59e0b', false, 'rgba(245,158,11,0.12)');
+    }
+    if (blLogVisible.moveEng) {
+      drawSeries(ctx, W, H, rows.map(r => r.moveEng), 0, 100, '#fb7185', true);
     }
     if (blLogVisible.dist) {
       drawSeries(ctx, W, H, rows.map(r => (r.occ && r.rDist > 0) ? r.rDist : null), dMin, dMax, '#22d3ee', false);
@@ -525,7 +552,8 @@ function blRenderChartsOnly() {
       const hr = rows[blLogHoverIdx];
       drawCrosshair(ctx, c3, W, H, [
         blLogVisible.dist ? { v: (hr.occ && hr.rDist > 0) ? hr.rDist : null, mn: dMin, mx: dMax, col: '#22d3ee' } : {},
-        blLogVisible.lamp ? { v: hr.lampPct, mn: 0, mx: 100, col: '#f59e0b' } : {}
+        blLogVisible.lamp ? { v: hr.lampPct, mn: 0, mx: 100, col: '#f59e0b' } : {},
+        blLogVisible.moveEng ? { v: hr.moveEng, mn: 0, mx: 100, col: '#fb7185' } : {}
       ]);
     }
   }
@@ -828,13 +856,7 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
   if (!host) return;
 
   const daily = {};
-  const blocks = [];
-  let curBlk = null;
   const pad2 = n => String(n).padStart(2, '0');
-  const fmtDt = ms => {
-    const d = new Date(ms);
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  };
   const fmtDur = mins => {
     const m = Math.max(0, Math.round(mins));
     const h = Math.floor(m / 60), rm = m % 60;
@@ -844,7 +866,6 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
   (allRows || []).forEach((rw, i) => {
     const dt = new Date(String(rw.ts || '').replace(' ', 'T'));
     if (isNaN(dt.getTime())) return;
-    const ms = dt.getTime();
     let stepMin = 1;
     if (i > 0) {
       const prevDt = new Date(String(allRows[i - 1].ts || '').replace(' ', 'T'));
@@ -859,56 +880,9 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
     if (rw.occ) daily[dayKey].occMin += stepMin;
     daily[dayKey].tSum += rw.t;
     daily[dayKey].n += 1;
-
-    // Quét 24/7 (cả đêm, ngủ trưa, ngủ ngắn) miễn có người và đèn tắt/ngủ dịu
-    if (rw.occ && (rw.lampBr || 0) <= 65) {
-      if (curBlk && (ms - curBlk.eMs) <= 20 * 60000) {
-        curBlk.eMs = ms;
-        curBlk.tSum += rw.t;
-        curBlk.hSum += rw.h;
-        curBlk.n += 1;
-        if (rw.co2 > 0) {
-          curBlk.cSum += rw.co2;
-          curBlk.cN += 1;
-          if (rw.co2 > curBlk.cMax) curBlk.cMax = rw.co2;
-        }
-        if (rw.fan) curBlk.fN += 1;
-      } else {
-        if (curBlk) blocks.push(curBlk);
-        curBlk = {
-          sMs: ms, eMs: ms, tSum: rw.t, hSum: rw.h, n: 1,
-          cSum: rw.co2 > 0 ? rw.co2 : 0, cN: rw.co2 > 0 ? 1 : 0, cMax: rw.co2 || 0,
-          fN: rw.fan ? 1 : 0
-        };
-      }
-    }
   });
-  if (curBlk) blocks.push(curBlk);
 
   const sessionList = (savedSessions || []).map(s => Object.assign({}, s));
-  blocks.forEach(b => {
-    const durMin = Math.round((b.eMs - b.sMs) / 60000);
-    if (durMin < 25) return;
-    const dup = sessionList.some(m => !(b.eMs < m.sMs - 15 * 60000 || b.sMs > m.eMs + 15 * 60000));
-    if (dup) return;
-    const stH = new Date(b.sMs).getHours();
-    const type = (durMin >= 240 || stH >= 20 || stH <= 5) ? 'NIGHT'
-               : ((stH >= 11 && stH <= 16) ? 'NAP' : 'SHORT');
-    sessionList.push({
-      startTS: fmtDt(b.sMs),
-      endTS: fmtDt(b.eMs),
-      sMs: b.sMs,
-      eMs: b.eMs,
-      durMin,
-      type,
-      avgTemp: b.tSum / b.n,
-      avgHum: Math.round(b.hSum / b.n),
-      avgCo2: b.cN ? Math.round(b.cSum / b.cN) : 0,
-      maxCo2: b.cMax,
-      fanPct: Math.round((b.fN * 100) / b.n),
-      saved: false
-    });
-  });
   sessionList.sort((a, b) => b.sMs - a.sMs);
 
   const dayKeys = Object.keys(daily).sort().slice(-7);
@@ -964,11 +938,13 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
         <td class="py-1.5 px-1.5">${typeBadge(n.type)}</td>
         <td class="py-1.5 px-2 text-cyan-300 font-medium whitespace-nowrap">${blEscHtml(n.startTS.slice(11, 16))} → ${blEscHtml(n.endTS.slice(11, 16))}</td>
         <td class="py-1.5 px-2 text-white font-semibold whitespace-nowrap">${fmtDur(n.durMin)}</td>
+        <td class="py-1.5 px-2 text-purple-300 whitespace-nowrap">${n.stillPct !== null && n.stillPct !== undefined ? n.stillPct + '%' : '--'}</td>
         <td class="py-1.5 px-2 text-amber-300 whitespace-nowrap">${n.avgTemp > 0 ? n.avgTemp.toFixed(1) + '°' : '--'}/${n.avgHum > 0 ? n.avgHum + '%' : '--'}</td>
         <td class="py-1.5 px-2 whitespace-nowrap">${co2QualityHtml(n.avgCo2, n.maxCo2)}</td>
-        <td class="py-1.5 pl-2 text-right text-slate-300">${n.fanPct}%</td>
+        <td class="py-1.5 px-2 text-right text-slate-300">${n.fanPct}%</td>
+        <td class="py-1.5 pl-1 text-right"><button type="button" data-s="${blEscHtml(n.startTS)}" data-e="${blEscHtml(n.endTS)}" onclick="blDeleteSleepSession(this)" class="px-1.5 py-0.5 rounded bg-rose-950 hover:bg-rose-800 border border-rose-700/70 text-rose-200 text-[10px]">Xóa</button></td>
       </tr>`).join('')
-    : '<tr><td colspan="7" class="py-3 text-slate-500 text-center">Không có phiên ngủ nào khớp bộ lọc.</td></tr>';
+    : '<tr><td colspan="9" class="py-3 text-slate-500 text-center">Không có phiên ngủ nào khớp bộ lọc.</td></tr>';
 
   const usageBarsHtml = dayKeys.slice().reverse().map(k => {
     const lh = daily[k].lampMin / 60;
@@ -1029,7 +1005,7 @@ function blRenderSleepAndUsageAnalysis(allRows, savedSessions) {
         </div>
         <div class="max-h-60 overflow-y-auto">
           <table class="w-full text-left border-collapse text-[11px]">
-            <thead><tr class="text-slate-400"><th>Ngày</th><th class="px-1.5">Loại</th><th class="px-2">Giờ</th><th class="px-2">Ngủ</th><th class="px-2">T/Ẩm</th><th class="px-2">CO2 (TB/Đỉnh)</th><th class="text-right">Quạt</th></tr></thead>
+            <thead><tr class="text-slate-400"><th>Ngày</th><th class="px-1.5">Loại</th><th class="px-2">Giờ</th><th class="px-2">Ngủ</th><th class="px-2">Yên</th><th class="px-2">T/Ẩm</th><th class="px-2">CO2 (TB/Đỉnh)</th><th class="px-2 text-right">Quạt</th><th></th></tr></thead>
             <tbody>${sessionRowsHtml}</tbody>
           </table>
         </div>

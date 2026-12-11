@@ -94,6 +94,77 @@ async function blCalibrateScd40() {
   }
 }
 
+async function blSaveSleepSettings(reset) {
+  const pInt = (v, fb) => { const n = parseInt(v, 10); return Number.isNaN(n) ? fb : n; };
+  const body = reset ? { reset: 4 } : {
+    sleepMinDist: pInt(blEl('blCSlpMinDist').value, 0),
+    sleepMaxDist: pInt(blEl('blCSlpMaxDist').value, 0),
+    sleepMoveMax: pInt(blEl('blCSlpMoveMax').value, 20),
+    sleepMaxLampBr: pInt(blEl('blCSlpMaxLampBr').value, 12),
+    sleepMinDur: pInt(blEl('blCSlpMinDur').value, 30),
+    sleepDayNap: blEl('blCSlpDayNap').checked ? 1 : 0
+  };
+  try {
+    const r = await blPostForm('settings', body);
+    const ok = !r || r.ok !== false;
+    if (ok) {
+      blCfgHoldUntilMs = Date.now() + 3000;
+      blCfgInit = false;
+      if (!reset) {
+        blLastThresholds.sleepMinDist = body.sleepMinDist;
+        blLastThresholds.sleepMaxDist = body.sleepMaxDist;
+        if (blSubTab === 4 && blCachedLogs.length) blDrawLogs();
+      }
+    }
+    blEl('blSleepCfgSaveMsg').textContent = ok ? 'Đã lưu cài đặt nhận diện giấc ngủ vào Flash NVS!' : 'Lỗi lưu cài đặt giấc ngủ!';
+  } catch (e) {
+    blEl('blSleepCfgSaveMsg').textContent = 'Lỗi lưu cài đặt giấc ngủ: ' + (e.message || e);
+  }
+}
+
+function blCalibrateBedZone() {
+  if (!blLastStatus || !blLastStatus.radar) {
+    blEl('blSleepCfgSaveMsg').textContent = 'Radar đang trống — hãy nằm lên giường rồi bấm lại!';
+    return;
+  }
+  const d = Number(blLastStatus.dist || 0);
+  if (d <= 0) {
+    blEl('blCSlpMinDist').value = 0;
+    blEl('blCSlpMaxDist').value = 115;
+  } else {
+    blEl('blCSlpMinDist').value = Math.max(0, d - 40);
+    blEl('blCSlpMaxDist').value = Math.min(600, d + 40);
+  }
+  blEl('blSleepCfgSaveMsg').textContent = `Đã gợi ý vùng giường ${blEl('blCSlpMinDist').value}–${blEl('blCSlpMaxDist').value} cm (bấm Lưu Giấc ngủ để áp dụng).`;
+}
+
+async function blDismissSleep() {
+  if (!confirm('Xác nhận bạn đang thức? Hệ thống sẽ hủy phiên đang chạy và tạm khóa nhận diện 30 phút.')) return;
+  try {
+    await blPostForm('sleep/dismiss', {});
+    setTimeout(() => blRefreshStatus(false), getBedlightTransportMode() === 'firebase' ? 1200 : 200);
+  } catch (e) {}
+}
+
+async function blDeleteSleepSession(btn) {
+  const st = btn?.dataset?.s || '';
+  const en = btn?.dataset?.e || '';
+  if (!st || !en) return;
+  if (!confirm(`Xóa phiên ngủ ${st} → ${en} khỏi lịch sử?`)) return;
+  try {
+    const r = await blPostForm('sleep_sessions/delete', { startTS: st, endTS: en });
+    if (!r || r.ok !== false) {
+      blCachedSessions = blCachedSessions.filter(x => !(x.startTS === st && x.endTS === en));
+      blDrawLogs();
+      if (getBedlightTransportMode() === 'firebase') {
+        setTimeout(() => blLoadLogs(), 2000);
+      } else {
+        blLoadLogs();
+      }
+    }
+  } catch (e) {}
+}
+
 async function blSaveSlots() {
   const body = {
     s0: Number(blEl('blSlot0').value),

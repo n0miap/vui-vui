@@ -39,4 +39,4 @@
 | `cloudflare_worker/worker.js` | ~1863 | Cloudflare Worker backend: pinout scraper/EasyEDA SVG renderer (`L175-L556`), datasheet PDF search (`L563-L936`), VN shop price scraper (`L937-L1257`), Gemini/OpenAI + Firebase AI cache (`L1297-L1578`), HTTP router (`L1579-L1863`). |
 
 ## Cross-Repo Contracts
-- **Bedlight <-> Firmware**: `js/bedlight*.js` (`BL_ACTIONS`, `/api/*` payloads, Firebase RTDB paths under `/ee_lab_v2/bedlight`, `/logs/sleep.csv` 11-column 1-min format) must stay synced with `bedlight/include/WebDashboard.h` and `bedlight/include/FirebaseBridge.h`.
+- **Bedlight <-> Firmware**: `js/bedlight*.js` (`BL_ACTIONS`, `/api/*` payloads, Firebase RTDB paths under `/ee_lab_v2/bedlight`, `/logs/sleep.csv` backward-compatible 13-col format & `/logs/sleep_sessions.csv` 10-col format) must stay synced with `bedlight/include/WebDashboard.h` and `bedlight/include/FirebaseBridge.h`.

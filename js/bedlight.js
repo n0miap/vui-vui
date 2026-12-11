@@ -25,11 +25,12 @@ let blLastIrVer = '';
 let blCachedLogs = [];
 let blCachedSessions = [];
 let blLogActiveRows = [];
-let blLogVisible = { roomT: true, outT: true, roomH: true, outH: false, rain: true, thresh: true, dist: true, lamp: true };
+let blLogVisible = { roomT: true, outT: true, roomH: true, outH: false, rain: true, thresh: true, dist: true, lamp: true, moveEng: true };
 let blLogHoverIdx = -1;
 let blSleepFilter = 'ALL';
 let blHourlyMetric = 'temp';
-let blLastThresholds = { fanTempOn: 28.5, fanCo2On: 1000, maxDist: 250 };
+let blLastThresholds = { fanTempOn: 28.5, fanCo2On: 1000, maxDist: 250, sleepMinDist: 0, sleepMaxDist: 0 };
+let blLastStatus = null;
 let blSse = null;
 let blPollTimer = null;
 let blLogsTimer = null;
@@ -567,6 +568,52 @@ function buildBedlightUI() {
               <button onclick="blClearLogs()" class="px-2.5 py-1 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white">Xóa log thô</button>
               <button onclick="blClearSleepSessions()" class="px-2.5 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700 text-rose-200">Xóa LS Ngủ</button>
             </div>
+          </div>
+          <div id="blSleepLiveCard" class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 mb-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="blSleepStateBadge" class="px-2.5 py-0.5 rounded-full border text-[11px] font-semibold bg-slate-800 border-slate-700 text-slate-300">ĐANG THỨC</span>
+                <b id="blSleepDurTxt" class="text-white text-sm">--</b>
+                <span id="blSleepLiveReason" class="text-slate-400">Đang chờ dữ liệu...</span>
+              </div>
+              <button id="blSleepDismissBtn" onclick="blDismissSleep()" class="hidden px-2.5 py-1 rounded-lg bg-rose-800 hover:bg-rose-700 border border-rose-500 text-white text-[11px] font-medium">Đang thức / Hủy phiên</button>
+            </div>
+            <div id="blSleepLiveRadar" class="text-[11px] font-mono text-slate-400 mb-2">Radar Live: --</div>
+            <details class="border-t border-slate-800 pt-2">
+              <summary class="cursor-pointer text-[11px] font-semibold text-cyan-400 select-none">Cài đặt Nhận diện Giấc ngủ (Vùng giường &amp; Độ nhạy)</summary>
+              <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mt-2">
+                <div>
+                  <span class="text-slate-400 block mb-1">Giường Min (cm)</span>
+                  <input id="blCSlpMinDist" type="number" min="0" max="600" step="5" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                </div>
+                <div>
+                  <span class="text-slate-400 block mb-1">Giường Max (cm, 0=Chung)</span>
+                  <input id="blCSlpMaxDist" type="number" min="0" max="600" step="5" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                </div>
+                <div>
+                  <span class="text-slate-400 block mb-1">MoveEnergy Max (1..100)</span>
+                  <input id="blCSlpMoveMax" type="number" min="1" max="100" step="1" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                </div>
+                <div>
+                  <span class="text-slate-400 block mb-1">Đèn tối đa đêm (0..100)</span>
+                  <input id="blCSlpMaxLampBr" type="number" min="0" max="100" step="1" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                </div>
+                <div>
+                  <span class="text-slate-400 block mb-1">Tối thiểu lưu (phút)</span>
+                  <input id="blCSlpMinDur" type="number" min="15" max="180" step="5" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                </div>
+                <label class="flex items-center gap-2 cursor-pointer mt-4 text-slate-200">
+                  <input id="blCSlpDayNap" type="checkbox" class="accent-cyan-500">
+                  <span>Ngủ trưa tự động</span>
+                </label>
+              </div>
+              <div class="flex flex-wrap gap-2 mt-2.5">
+                <button type="button" onclick="blCalibrateBedZone()" class="px-2.5 py-1.5 rounded-lg bg-cyan-800 hover:bg-cyan-700 border border-cyan-500 text-white font-medium">Lấy theo vị trí hiện tại (±40cm)</button>
+                <button type="button" onclick="blSaveSleepSettings(false)" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu Giấc ngủ</button>
+                <button type="button" onclick="if(confirm('Khôi phục cài đặt nhận diện giấc ngủ mặc định?'))blSaveSleepSettings(true)" class="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định</button>
+              </div>
+              <div id="blSleepCfgSaveMsg" class="text-[11px] text-emerald-400 mt-1.5"></div>
+            </details>
           </div>
           <div id="blLogStats" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs mb-3"></div>
           <div id="blChartsWrap" class="relative flex flex-col gap-2.5">
@@ -1144,7 +1191,9 @@ async function blPostForm(path, obj) {
     if (path === 'scene') return blSendFirebaseCmd({ op: 'scene', scene: obj.scene });
     if (path === 'sleeptimer') return blSendFirebaseCmd({ op: 'sleeptimer', min: Number(obj.min || 0) });
     if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, blCoerceIntFields(obj, ['val'])));
-    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'fftDayBr', 'fftEveBr', 'fftNightBr', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec', 'fanCliEn', 'fanTempOnX10', 'fanCo2On', 'fanSlpEn'])));
+    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'fftDayBr', 'fftEveBr', 'fftNightBr', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec', 'fanCliEn', 'fanTempOnX10', 'fanCo2On', 'fanSlpEn', 'sleepMinDist', 'sleepMaxDist', 'sleepMoveMax', 'sleepMaxLampBr', 'sleepMinDur', 'sleepDayNap'])));
+    if (path === 'sleep/dismiss') return blSendFirebaseCmd({ op: 'sleep_dismiss' });
+    if (path === 'sleep_sessions/delete') return blSendFirebaseCmd({ op: 'sleep_session_delete', startTS: String(obj.startTS || ''), endTS: String(obj.endTS || '') });
     if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, blCoerceIntFields(obj, ['s0', 's1', 's2', 's3', 's4'])));
     if (path === 'location') return blSendFirebaseCmd({ op: 'location', lat: String(obj.lat || ''), lon: String(obj.lon || ''), name: String(obj.name || '') });
     if (path === 'ir/action') {
@@ -1229,6 +1278,7 @@ function blUpdateHeaderChip(d, online) {
 
 function blApplyStatus(d, isOnline = true) {
   if (!d || typeof d.lamp === 'undefined') return;
+  blLastStatus = d;
   if (d.ip) {
     localStorage.setItem('ee_bedlight_last_ip', d.ip);
     const lanLink = blEl('blLanFallbackLink');
@@ -1398,6 +1448,27 @@ function blApplyStatus(d, isOnline = true) {
     if (d.settings.fanTempOn != null) blLastThresholds.fanTempOn = Number(d.settings.fanTempOn) || 28.5;
     if (d.settings.fanCo2On != null) blLastThresholds.fanCo2On = Number(d.settings.fanCo2On) || 1000;
     if (d.settings.maxDist != null) blLastThresholds.maxDist = Number(d.settings.maxDist) || 250;
+    if (d.settings.sleepMinDist != null) blLastThresholds.sleepMinDist = Number(d.settings.sleepMinDist) || 0;
+    if (d.settings.sleepMaxDist != null) blLastThresholds.sleepMaxDist = Number(d.settings.sleepMaxDist) || 0;
+  }
+  if (blEl('blSleepStateBadge')) {
+    const slp = d.sleep || {};
+    const st = Number(slp.state || 0);
+    const stLabel = st === 2 ? 'ĐANG NGỦ' : (st === 1 ? 'ĐANG VÀO GIẤC' : (st === 3 ? 'CHỜ XÁC NHẬN THỨC' : 'ĐANG THỨC'));
+    const stCls = st === 2 ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                : (st === 1 ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                : (st === 3 ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                : 'bg-slate-800 border-slate-700 text-slate-300'));
+    const badge = blEl('blSleepStateBadge');
+    badge.textContent = stLabel;
+    badge.className = `px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${stCls}`;
+    const dm = Number(slp.durMin || 0);
+    const dh = Math.floor(dm / 60), dr = dm % 60;
+    blEl('blSleepDurTxt').textContent = st > 0 ? `${dh > 0 ? dh + 'g ' + dr + 'p' : dr + 'p'}${st >= 2 && slp.stillPct != null ? ' · Yên ' + slp.stillPct + '%' : ''}` : (slp.dismissRemMin > 0 ? `Khóa ${slp.dismissRemMin}p` : '--');
+    blEl('blSleepLiveReason').textContent = slp.reason || '--';
+    const rsLbl = d.radarState === 2 ? 'STATIC' : (d.radarState === 1 ? 'MOVING' : (d.radarState === 3 ? 'BOTH' : 'NONE'));
+    blEl('blSleepLiveRadar').textContent = `Radar: ${d.radar ? d.dist + 'cm' : 'Trống'} (${rsLbl}) · MoveEng=${d.radarMoveEng ?? 0} · StatEng=${d.radarStatEng ?? 0} · FFT=${d.fftViz ? 'Nhảy nhạc' : 'Tĩnh'}`;
+    blEl('blSleepDismissBtn').classList.toggle('hidden', !(st > 0));
   }
   if (!blCfgInit && d.settings && Date.now() >= blCfgHoldUntilMs) {
     blCfgInit = true;
@@ -1425,6 +1496,14 @@ function blApplyStatus(d, isOnline = true) {
       blEl('blCFanSlpEn').checked = !!d.settings.fanSlpEn;
       blEl('blCFanTempOn').value = Number(d.settings.fanTempOn ?? 28.5).toFixed(1);
       blEl('blCFanCo2On').value = Number(d.settings.fanCo2On ?? 1000);
+    }
+    if (blEl('blCSlpMinDist')) {
+      blEl('blCSlpMinDist').value = d.settings.sleepMinDist ?? 0;
+      blEl('blCSlpMaxDist').value = d.settings.sleepMaxDist ?? 0;
+      blEl('blCSlpMoveMax').value = d.settings.sleepMoveMax ?? 20;
+      blEl('blCSlpMaxLampBr').value = d.settings.sleepMaxLampBr ?? 12;
+      blEl('blCSlpMinDur').value = d.settings.sleepMinDur ?? 30;
+      blEl('blCSlpDayNap').checked = d.settings.sleepDayNap !== false;
     }
     blEl('blLatIn').value = d.lat;
     blEl('blLonIn').value = d.lon;
