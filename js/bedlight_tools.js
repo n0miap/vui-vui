@@ -94,6 +94,31 @@ async function blCalibrateScd40() {
   }
 }
 
+async function blReinitScd40() {
+  try {
+    const r = await blPostForm('scd40/reinit', {});
+    const ok = !r || r.ok !== false;
+    blEl('blFanCliSaveMsg').textContent = ok
+      ? 'Đã gửi lệnh Reset/Reinit SCD40 sang node FFT!'
+      : 'Lỗi gửi lệnh Reset SCD40!';
+  } catch (e) {
+    blEl('blFanCliSaveMsg').textContent = 'Lỗi Reset SCD40: ' + (e.message || e);
+  }
+}
+
+async function blSelfTestScd40() {
+  if (!confirm('Chạy Self-Test SCD40 (~10 giây, sẽ tạm dừng đo CO2 trong 10s)?')) return;
+  try {
+    const r = await blPostForm('scd40/selftest', {});
+    const ok = !r || r.ok !== false;
+    blEl('blFanCliSaveMsg').textContent = ok
+      ? 'Đã gửi lệnh Self-Test SCD40 sang FFT, chờ ~11 giây để xem kết quả!'
+      : 'Lỗi gửi lệnh Self-Test!';
+  } catch (e) {
+    blEl('blFanCliSaveMsg').textContent = 'Lỗi Self-Test SCD40: ' + (e.message || e);
+  }
+}
+
 async function blSaveSleepSettings(reset) {
   const pInt = (v, fb) => { const n = parseInt(v, 10); return Number.isNaN(n) ? fb : n; };
   const body = reset ? { reset: 4 } : {

@@ -418,6 +418,8 @@ function buildBedlightUI() {
             <button onclick="blSaveClimateSettings(false)" class="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-medium">Lưu Auto Quạt</button>
             <button onclick="if(confirm('Khôi phục cài đặt Auto Quạt về mặc định?'))blSaveClimateSettings(true)" class="px-3.5 py-2 rounded-lg bg-amber-800 hover:bg-amber-700 border border-amber-500 text-white font-medium">Mặc định Auto</button>
             <button onclick="blCalibrateScd40()" class="px-3.5 py-2 rounded-lg bg-cyan-700 hover:bg-cyan-600 border border-cyan-500 text-white font-medium">Hiệu chuẩn SCD40 (400 ppm)</button>
+            <button onclick="blReinitScd40()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-amber-500/60 text-amber-300 font-medium">Reset SCD40</button>
+            <button onclick="blSelfTestScd40()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-medium">Self-Test SCD40</button>
             <span class="text-[11px] text-slate-400">Hysteresis tắt: -1.0°C &amp; -150 ppm (giữ tối thiểu 3 phút).</span>
           </div>
           <div id="blFanCliSaveMsg" class="text-xs text-emerald-400 mt-2"></div>
@@ -1205,6 +1207,8 @@ async function blPostForm(path, obj) {
     if (path === 'gifs/play') return blSendFirebaseCmd({ op: 'gif_play', name: obj.name });
     if (path === 'logs/clear') return blSendFirebaseCmd({ op: 'logs_clear', scope: obj.scope || 'raw' });
     if (path === 'scd40/calibrate') return blSendFirebaseCmd({ op: 'scd40_frc' });
+    if (path === 'scd40/reinit') return blSendFirebaseCmd({ op: 'scd40_reinit' });
+    if (path === 'scd40/selftest') return blSendFirebaseCmd({ op: 'scd40_selftest' });
     if (path === 'health/clear') return blSendFirebaseCmd({ op: 'health_clear' });
     if (path === 'gifs/delete') {
       alert('Xóa file GIF trên thẻ SD chỉ thực hiện khi mở trực tiếp http://' + getBedlightFallbackHost() + ' trong Wi-Fi nhà.');
@@ -1339,19 +1343,21 @@ function blApplyStatus(d, isOnline = true) {
   if (blEl('blRoomBadge')) {
     const rm = d.room || {};
     const ok = !!rm.valid;
-    const co2 = Number(rm.co2 || 0);
+    const envOnline = ok || (rm.ageSec !== undefined && Number(rm.ageSec) < 15);
+    const co2 = ok ? Number(rm.co2 || 0) : 0;
     const rb2 = blEl('blRoomBadge');
-    rb2.textContent = !ok ? 'CHỜ DỮ LIỆU' : (co2 >= 1200 ? 'CO2 CAO!' : (co2 >= 800 ? 'HƠI BÍ' : 'THOÁNG MÁT'));
-    rb2.className = `text-[11px] px-2.5 py-0.5 rounded-full border font-medium ${!ok ? 'bg-slate-800 border-slate-700 text-slate-400' : (co2 >= 1200 ? 'bg-rose-500/20 border-rose-500/50 text-rose-300' : (co2 >= 800 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'))}`;
-    blEl('blRoomTemp').textContent = rm.hasTemp ? `${Number(rm.temp).toFixed(1)} °C` : '--';
+    rb2.textContent = (envOnline && rm.scdFail) ? 'SCD40 LỖI!' : ((envOnline && rm.scdStale) ? 'PHỤC HỒI CO2' : (!ok ? 'CHỜ DỮ LIỆU' : (co2 >= 1200 ? 'CO2 CAO!' : (co2 >= 800 ? 'HƠI BÍ' : 'THOÁNG MÁT'))));
+    rb2.className = `text-[11px] px-2.5 py-0.5 rounded-full border font-medium ${(envOnline && rm.scdFail) ? 'bg-rose-500/20 border-rose-500/50 text-rose-300' : ((envOnline && rm.scdStale) ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : (!ok ? 'bg-slate-800 border-slate-700 text-slate-400' : (co2 >= 1200 ? 'bg-rose-500/20 border-rose-500/50 text-rose-300' : (co2 >= 800 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'))))}`;
+    blEl('blRoomTemp').textContent = (ok && rm.hasTemp) ? `${Number(rm.temp).toFixed(1)} °C` : '--';
     blEl('blRoomHum').textContent = (ok && Number(rm.hum) > 0) ? `${Number(rm.hum).toFixed(1)} %` : '--';
     const co2El = blEl('blRoomCo2');
-    co2El.textContent = co2 > 0 ? `${co2} ppm` : '--';
-    co2El.className = `text-base ${co2 >= 1200 ? 'text-rose-400' : (co2 >= 800 ? 'text-amber-300' : (co2 > 0 ? 'text-emerald-300' : 'text-white'))}`;
-    const mkChip = (name, st, warn = false) => `<span class="px-1.5 py-0.5 rounded border ${st ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : (warn ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-slate-900 border-slate-700 text-slate-500')}">${name}</span>`;
+    co2El.textContent = co2 > 0 ? `${co2} ppm` : ((envOnline && rm.scdFail) ? 'Lỗi ST' : ((envOnline && rm.scdStale) ? 'Phục hồi...' : ((envOnline && rm.scdZero) ? '0 ppm' : '--')));
+    co2El.className = `text-base ${co2 >= 1200 || (envOnline && rm.scdFail) ? 'text-rose-400' : (co2 >= 800 || (envOnline && (rm.scdStale || rm.scdZero)) ? 'text-amber-300' : (co2 > 0 ? 'text-emerald-300' : 'text-white'))}`;
+    const mkChip = (name, st, warn = false, bad = false) => `<span class="px-1.5 py-0.5 rounded border ${bad ? 'bg-rose-500/15 border-rose-500/40 text-rose-300' : (warn ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : (st ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-slate-900 border-slate-700 text-slate-500'))}">${name}</span>`;
+    const scdChipTxt = rm.scdFail ? 'SCD40:LỖI' : (rm.scdZero ? 'SCD40:0' : (rm.scdStale ? 'SCD40:PHỤC HỒI' : 'SCD40'));
     blEl('blRoomSensors').innerHTML =
       mkChip('SHT45', !!rm.shtOk) +
-      mkChip('SCD40', !!rm.scdOk) +
+      mkChip(scdChipTxt, !!rm.scdOk && !rm.scdStale && !rm.scdZero && !rm.scdFail, !!(rm.scdStale || rm.scdZero), !!rm.scdFail) +
       mkChip(rm.rtcValid ? 'DS3231' : (rm.rtcOk ? 'RTC:0' : 'DS3231'), !!rm.rtcValid, !!rm.rtcOk && !rm.rtcValid) +
       mkChip('PAJ7620', !!rm.pajOk);
   }
@@ -1524,6 +1530,9 @@ function blApplyStatus(d, isOnline = true) {
   }
   if (blSubTab === 1 && Date.now() - blLastHealthAt >= 4500) {
     blLoadHealth();
+  }
+  if (blSubTab === 4 && typeof blRefreshLogLiveViews === 'function') {
+    blRefreshLogLiveViews(d);
   }
 }
 

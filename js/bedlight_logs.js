@@ -2,6 +2,8 @@
 // MODULE: SMART BEDLIGHT — SLEEP & ENVIRONMENT LOGS + CANVAS CHARTS
 // =========================================================================
 
+let blLogSpanSummary = null;
+
 async function blLoadLogs() {
   try {
     const mode = getBedlightTransportMode();
@@ -394,18 +396,49 @@ function blRenderChartsOnly() {
     ctx.restore();
   };
 
+  const drawLiveDot = (ctx, W, H, v, mn, mx, col) => {
+    if (v === null || v === undefined || !isFinite(v)) return;
+    const x = padL + W;
+    const y = padT + H - ((Math.max(mn, Math.min(mx, v)) - mn) / Math.max(1e-6, mx - mn)) * H;
+    ctx.save();
+    ctx.globalAlpha = 0.28;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(x, y, 3.6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  const ls = (typeof blLastStatus !== 'undefined' && blLastStatus) ? blLastStatus : null;
+  const lrm = (ls && ls.room) ? ls.room : {};
+  const liveT = (lrm.valid && lrm.hasTemp && isFinite(Number(lrm.temp))) ? Number(lrm.temp) : null;
+  const liveH = (lrm.valid && Number(lrm.hum) > 0 && isFinite(Number(lrm.hum))) ? Number(lrm.hum) : null;
+  const liveC = (lrm.valid && Number(lrm.co2) > 0) ? Number(lrm.co2) : null;
+  const liveD = (ls && ls.radar && Number(ls.dist) > 0) ? Number(ls.dist) : null;
+  const liveL = (ls && ls.lamp !== undefined) ? Math.round(Math.min(255, Math.max(0, Number(ls.lamp) || 0)) * 100 / 255) : null;
+
   // --- CHART 1: NHIỆT ĐỘ & ĐỘ ẨM (PHÒNG SHT45 VS NGOÀI TRỜI + MƯA) ---
   {
     const ctx = c1.getContext('2d');
     ctx.clearRect(0, 0, c1.width, c1.height);
     const tVals = [];
-    if (blLogVisible.roomT) rows.forEach(r => { if (r.roomT !== null) tVals.push(r.roomT); });
+    if (blLogVisible.roomT) {
+      rows.forEach(r => { if (r.roomT !== null) tVals.push(r.roomT); });
+      if (liveT !== null) tVals.push(liveT);
+    }
     if (blLogVisible.outT) rows.forEach(r => { if (r.outT !== null) tVals.push(r.outT); });
     if (blLogVisible.thresh && tVals.length) tVals.push(thr.fanTempOn, thr.fanTempOn - 1.0);
     const [tMin, tMax] = blCalcAutoRange(tVals.length ? tVals : [22, 34], 4, 0.12, 10, 46);
 
     const hVals = [];
-    if (blLogVisible.roomH) rows.forEach(r => { if (r.roomH !== null) hVals.push(r.roomH); });
+    if (blLogVisible.roomH) {
+      rows.forEach(r => { if (r.roomH !== null) hVals.push(r.roomH); });
+      if (liveH !== null) hVals.push(liveH);
+    }
     if (blLogVisible.outH) rows.forEach(r => { if (r.outH !== null) hVals.push(r.outH); });
     const [hMin, hMax] = blCalcAutoRange(hVals.length ? hVals : [30, 95], 16, 0.1, 0, 100);
 
@@ -429,9 +462,15 @@ function blRenderChartsOnly() {
       drawHLine(ctx, W, H, thr.fanTempOn - 1.0, tMin, tMax, 'rgba(56,189,248,0.45)', `Tắt ${(thr.fanTempOn - 1.0).toFixed(1)}°`, true);
     }
     if (blLogVisible.outH) drawSeries(ctx, W, H, rows.map(r => r.outH), hMin, hMax, '#94a3b8', true);
-    if (blLogVisible.roomH) drawSeries(ctx, W, H, rows.map(r => r.roomH), hMin, hMax, '#38bdf8', false);
+    if (blLogVisible.roomH) {
+      drawSeries(ctx, W, H, rows.map(r => r.roomH), hMin, hMax, '#38bdf8', false);
+      drawLiveDot(ctx, W, H, liveH, hMin, hMax, '#38bdf8');
+    }
     if (blLogVisible.outT) drawSeries(ctx, W, H, rows.map(r => r.outT), tMin, tMax, '#fb923c', true);
-    if (blLogVisible.roomT) drawSeries(ctx, W, H, rows.map(r => r.roomT), tMin, tMax, '#facc15', false);
+    if (blLogVisible.roomT) {
+      drawSeries(ctx, W, H, rows.map(r => r.roomT), tMin, tMax, '#facc15', false);
+      drawLiveDot(ctx, W, H, liveT, tMin, tMax, '#facc15');
+    }
 
     if (blLogHoverIdx >= 0 && blLogHoverIdx < n) {
       const hr = rows[blLogHoverIdx];
@@ -450,6 +489,7 @@ function blRenderChartsOnly() {
     ctx.clearRect(0, 0, c2.width, c2.height);
     const W = c2.width - padL - padR, H = c2.height - padT - padB;
     const co2Vals = rows.filter(r => r.co2 > 0).map(r => r.co2);
+    if (liveC !== null) co2Vals.push(liveC);
     const [cMin, cMax] = blCalcAutoRange(
       co2Vals.length ? [...co2Vals, 400, thr.fanCo2On, 1200] : [400, 1400],
       400, 0.08, 350, 5000
@@ -489,6 +529,7 @@ function blRenderChartsOnly() {
       grad.addColorStop(0, 'rgba(192,132,252,0.28)');
       grad.addColorStop(1, 'rgba(192,132,252,0.02)');
       drawSeries(ctx, W, H, rows.map(r => r.co2 > 0 ? r.co2 : null), cMin, cMax, '#c084fc', false, grad);
+      drawLiveDot(ctx, W, H, liveC, cMin, cMax, '#c084fc');
     } else {
       ctx.fillStyle = '#64748b';
       ctx.font = '11px sans-serif';
@@ -529,6 +570,7 @@ function blRenderChartsOnly() {
     ctx.restore();
 
     const dVals = rows.filter(r => r.occ && r.rDist > 0).map(r => r.rDist);
+    if (liveD !== null) dVals.push(liveD);
     dVals.push(thr.maxDist);
     if (thr.sleepMaxDist > 0) dVals.push(thr.sleepMaxDist);
     const [dMin, dMax] = blCalcAutoRange(dVals, 100, 0.1, 0, 600);
@@ -541,12 +583,14 @@ function blRenderChartsOnly() {
     }
     if (blLogVisible.lamp) {
       drawSeries(ctx, W, H, rows.map(r => r.lampPct), 0, 100, '#f59e0b', false, 'rgba(245,158,11,0.12)');
+      drawLiveDot(ctx, W, H, liveL, 0, 100, '#f59e0b');
     }
     if (blLogVisible.moveEng) {
       drawSeries(ctx, W, H, rows.map(r => r.moveEng), 0, 100, '#fb7185', true);
     }
     if (blLogVisible.dist) {
       drawSeries(ctx, W, H, rows.map(r => (r.occ && r.rDist > 0) ? r.rDist : null), dMin, dMax, '#22d3ee', false);
+      drawLiveDot(ctx, W, H, liveD, dMin, dMax, '#22d3ee');
     }
     if (blLogHoverIdx >= 0 && blLogHoverIdx < n) {
       const hr = rows[blLogHoverIdx];
@@ -573,6 +617,116 @@ function blFilterRowsBySpan(allRows, spanMin) {
   return allRows.slice(-spanMin);
 }
 
+function blRenderLogKpiCards() {
+  const statsEl = blEl('blLogStats');
+  if (!statsEl) return;
+  const s = blLogSpanSummary;
+  const ls = (typeof blLastStatus !== 'undefined' && blLastStatus) ? blLastStatus : null;
+  const rm = (ls && ls.room) ? ls.room : {};
+  const envOk = !!rm.valid;
+  const envOn = envOk || (rm.ageSec !== undefined && Number(rm.ageSec) < 15);
+  const liveTag = '<span class="inline-flex items-center gap-1 text-[9px] font-semibold text-emerald-400"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse inline-block"></span>LIVE</span>';
+
+  const hasLiveT = !!(envOk && rm.hasTemp && isFinite(Number(rm.temp)));
+  const tBig = hasLiveT ? `${Number(rm.temp).toFixed(1)}°C` : (s ? `${s.avgRoomT.toFixed(1)}°C` : '--');
+  const tSub = s ? `TB ${s.avgRoomT.toFixed(1)}° · ${s.tRangeStr}${s.tDelta !== null ? ` · Δ${s.tDelta >= 0 ? '+' : ''}${s.tDelta.toFixed(1)}°` : ''}` : 'Chờ log 1p...';
+
+  const hasLiveH = !!(envOk && Number(rm.hum) > 0 && isFinite(Number(rm.hum)));
+  const hBig = hasLiveH ? `${Number(rm.hum).toFixed(1)}%` : (s ? `${s.hAvg}%` : '--');
+  const hSub = s ? `TB ${s.hAvg}% · ${s.hSub}` : 'Chờ log 1p...';
+
+  const liveCo2 = envOk ? Number(rm.co2 || 0) : 0;
+  let co2Big = '--', co2BigCls = 'text-purple-300';
+  if (liveCo2 > 0) {
+    co2Big = `${liveCo2} ppm`;
+    co2BigCls = liveCo2 >= 1200 ? 'text-rose-400' : (liveCo2 >= 800 ? 'text-amber-300' : 'text-purple-300');
+  } else if (envOn && rm.scdFail) {
+    co2Big = 'Lỗi Self-Test';
+    co2BigCls = 'text-rose-400';
+  } else if (envOn && rm.scdStale) {
+    co2Big = 'Đang phục hồi...';
+    co2BigCls = 'text-amber-300';
+  } else if (envOn && rm.scdZero) {
+    co2Big = '0 ppm';
+    co2BigCls = 'text-amber-300';
+  } else if (s && s.co2N) {
+    co2Big = `TB ${s.co2Avg}`;
+    co2BigCls = s.co2Cls;
+  }
+  const co2Sub = (s && s.co2N) ? `TB ${s.co2Avg} / Đỉnh ${s.co2Max} · >=${s.fanCo2On}: ${s.co2OverStr}` : (s ? 'Chưa có mẫu CO₂' : 'Chờ log 1p...');
+
+  let rBig = '--', rCls = 'text-slate-300';
+  if (ls && ls.radar !== undefined) {
+    const rSt = ls.radarState === 2 ? 'Yên' : ((ls.radarState === 1 || ls.radarState === 3) ? 'Động' : '');
+    rBig = ls.radar ? `CÓ NGƯỜI (${ls.dist || 0}cm${rSt ? ' · ' + rSt : ''})` : 'TRỐNG';
+    rCls = ls.radar ? 'text-emerald-300' : 'text-slate-400';
+  } else if (s) {
+    rBig = `${s.occPct}% có người`;
+    rCls = 'text-emerald-300';
+  }
+  const rSub = s ? `CSV: ${s.occPct}% (Yên ${s.staticPct}% · Động ${s.movingPct}%)` : 'Chờ log 1p...';
+
+  let lBig = '--';
+  if (ls && ls.lamp !== undefined) {
+    const lp = Math.round(Math.min(255, Math.max(0, Number(ls.lamp) || 0)) * 100 / 255);
+    lBig = lp > 0 ? `${lp}%` : 'TẮT';
+  } else if (s) {
+    lBig = `${s.lampPct}%`;
+  }
+  const lSub = s ? `CSV: ${s.lampPct}% · Tổng ${(s.lampMin / 60).toFixed(1)} giờ` : 'Chờ log 1p...';
+
+  let fBig = '--';
+  if (ls && ls.fan !== undefined) {
+    fBig = ls.fan ? 'ĐANG BẬT' : 'TẮT';
+  } else if (s) {
+    fBig = `${s.fanPct}%`;
+  }
+  const fSub = (ls && ls.fanAutoReason)
+    ? `${blEscHtml(ls.fanAutoReason)}${s ? ` · ${(s.fanMin / 60).toFixed(1)}g` : ''}`
+    : (s ? `CSV: ${s.fanPct}% · Tổng ${(s.fanMin / 60).toFixed(1)} giờ` : 'Chờ log 1p...');
+
+  statsEl.innerHTML = `
+    <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+      <div class="flex items-center justify-between text-[10px] text-slate-400"><span>Nhiệt phòng (SHT45)</span>${liveTag}</div>
+      <b class="text-sm text-amber-300">${tBig}</b>
+      <div class="text-[10px] text-slate-400">${tSub}</div>
+    </div>
+    <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+      <div class="flex items-center justify-between text-[10px] text-slate-400"><span>Độ ẩm phòng</span>${liveTag}</div>
+      <b class="text-sm text-sky-300">${hBig}</b>
+      <div class="text-[10px] text-slate-400">${hSub}</div>
+    </div>
+    <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+      <div class="flex items-center justify-between text-[10px] text-slate-400"><span>CO₂ (SCD40)</span>${liveTag}</div>
+      <b class="text-sm ${co2BigCls}">${co2Big}</b>
+      <div class="text-[10px] text-slate-400">${co2Sub}</div>
+    </div>
+    <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+      <div class="flex items-center justify-between text-[10px] text-slate-400"><span>Radar hiện diện</span>${liveTag}</div>
+      <b class="text-sm ${rCls}">${rBig}</b>
+      <div class="text-[10px] text-slate-400">${rSub}</div>
+    </div>
+    <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+      <div class="flex items-center justify-between text-[10px] text-slate-400"><span>Đèn chính</span>${liveTag}</div>
+      <b class="text-sm text-amber-200">${lBig}</b>
+      <div class="text-[10px] text-slate-400">${lSub}</div>
+    </div>
+    <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
+      <div class="flex items-center justify-between text-[10px] text-slate-400"><span>Quạt Senko</span>${liveTag}</div>
+      <b class="text-sm text-cyan-300">${fBig}</b>
+      <div class="text-[10px] text-slate-400">${fSub}</div>
+    </div>
+  `;
+}
+
+function blRefreshLogLiveViews(d) {
+  if (d && typeof blLastStatus !== 'undefined') blLastStatus = d;
+  blRenderLogKpiCards();
+  if (blLogActiveRows && blLogActiveRows.length >= 2 && blLogHoverIdx === -1) {
+    blRenderChartsOnly();
+  }
+}
+
 function blDrawLogs() {
   const rawVal = blEl('blLogSpan').value;
   const span = rawVal === '0' ? 0 : (parseInt(rawVal, 10) || 1440);
@@ -584,7 +738,6 @@ function blDrawLogs() {
   blBindLogChartEvents();
   blRenderChartsOnly();
 
-  const statsEl = blEl('blLogStats');
   const infoEl = blEl('blLogInfo');
   const thr = blGetLogThresholds();
   if (rows.length >= 2) {
@@ -639,42 +792,17 @@ function blDrawLogs() {
     const co2Avg = co2N ? Math.round(co2Sum / co2N) : 0;
     const co2Cls = co2Max >= 1200 ? 'text-rose-400' : (co2Max >= 900 ? 'text-amber-300' : 'text-purple-300');
 
-    statsEl.innerHTML = `
-      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-        <div class="text-[10px] text-slate-400">Nhiệt phòng (SHT45)</div>
-        <b class="text-sm text-amber-300">${avgRoomT.toFixed(1)}°C</b>
-        <div class="text-[10px] text-slate-400">${tRangeStr}${tDelta !== null ? ` · Δ${tDelta >= 0 ? '+' : ''}${tDelta.toFixed(1)}°` : ''}</div>
-      </div>
-      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-        <div class="text-[10px] text-slate-400">Độ ẩm phòng</div>
-        <b class="text-sm text-sky-300">${hAvg}%</b>
-        <div class="text-[10px] text-slate-400">${hSub}</div>
-      </div>
-      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-        <div class="text-[10px] text-slate-400">CO₂ (SCD40)</div>
-        <b class="text-sm ${co2Cls}">${co2N ? `${co2Avg} / Đỉnh ${co2Max}` : '--'}</b>
-        <div class="text-[10px] text-slate-400">${co2N ? `>=${thr.fanCo2On}: ${fmtM(co2OverMin)}` : 'Chưa có mẫu CO₂'}</div>
-      </div>
-      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-        <div class="text-[10px] text-slate-400">Radar hiện diện</div>
-        <b class="text-sm text-emerald-300">${occPct}% có người</b>
-        <div class="text-[10px] text-slate-400">Yên ${staticPct}% · Động ${movingPct}%</div>
-      </div>
-      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-        <div class="text-[10px] text-slate-400">Đèn chính</div>
-        <b class="text-sm text-amber-200">${lampPct}%</b>
-        <div class="text-[10px] text-slate-400">Tổng ${(lampMin / 60).toFixed(1)} giờ</div>
-      </div>
-      <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-        <div class="text-[10px] text-slate-400">Quạt Senko</div>
-        <b class="text-sm text-cyan-300">${fanPct}%</b>
-        <div class="text-[10px] text-slate-400">Tổng ${(fanMin / 60).toFixed(1)} giờ</div>
-      </div>
-    `;
+    blLogSpanSummary = {
+      avgRoomT, tRangeStr, tDelta, hAvg, hSub,
+      co2Avg, co2N, co2Max, co2Cls, fanCo2On: thr.fanCo2On, co2OverStr: fmtM(co2OverMin),
+      occPct, staticPct, movingPct, lampPct, lampMin, fanPct, fanMin
+    };
+    blRenderLogKpiCards();
     const isFb = (getBedlightTransportMode() === 'firebase');
     infoEl.textContent = `Hiển thị ${rows.length} mẫu (${rows[0].ts} → ${rows[rows.length - 1].ts}) · Rê/chạm vào biểu đồ để soi đồng bộ${isFb ? ' · Cloud tối đa ~1 ngày' : ''}`;
   } else {
-    statsEl.innerHTML = '';
+    blLogSpanSummary = null;
+    blRenderLogKpiCards();
     infoEl.textContent = 'Chưa đủ dữ liệu trong /logs/sleep.csv';
   }
   blRenderSleepAndUsageAnalysis(blCachedLogs, blCachedSessions);
