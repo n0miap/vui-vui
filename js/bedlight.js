@@ -657,16 +657,24 @@ function buildBedlightUI() {
             </div>
             <div class="grid grid-cols-2 gap-2 text-xs">
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
-                Ban ngày (từ giờ thức dậy)
-                <div class="mt-1.5 font-bold text-cyan-300">LUÔN FULL 100% (255)</div>
+                Sáng Ban ngày THỰC (0..255) <b id="blCFftDayPct" class="text-cyan-300">--</b>
+                <input id="blCFftDayBr" type="number" min="0" max="80" step="1" oninput="blFftPctUpd()" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
               </div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
-                Sáng Chiều tối (0..255, 0=Tắt) <b id="blCFftEvePct" class="text-cyan-300">--</b>
-                <input id="blCFftEveBr" type="number" min="0" max="255" step="1" oninput="blEl('blCFftEvePct').textContent=this.value==0?'Tắt':Math.round(this.value*100/255)+'%'" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                Sáng Chiều tối THỰC (0..255, 0=Tắt) <b id="blCFftEvePct" class="text-cyan-300">--</b>
+                <input id="blCFftEveBr" type="number" min="0" max="80" step="1" oninput="blFftPctUpd()" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
               </div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
-                Sáng Ban đêm (0..255, cap 18) <b id="blCFftNightPct" class="text-cyan-300">--</b>
-                <input id="blCFftNightBr" type="number" min="0" max="255" step="1" oninput="blEl('blCFftNightPct').textContent=this.value==0?'Tắt':Math.round(this.value*100/255)+'%'" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                Sáng Ban đêm THỰC (0..255, 0=Tắt) <b id="blCFftNightPct" class="text-cyan-300">--</b>
+                <input id="blCFftNightBr" type="number" min="0" max="80" step="1" oninput="blFftPctUpd()" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+              </div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+                Khóa an toàn dòng/độ sáng
+                <select id="blCFftUnlock" onchange="blFftLimitsUpd()" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white"><option value="0">🔒 Khóa (≤1800mA, sáng ≤80)</option><option value="1">🔓 Mở khóa (≤4000mA, sáng ≤255)</option><option value="2">⚠ Xác nhận lần 2 (≤8000mA)</option></select>
+              </div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
+                Trần dòng LED FFT (mA) <b id="blCFftMaText" class="text-cyan-300">--</b>
+                <input id="blCFftMaxMa" type="number" min="500" max="1800" step="100" oninput="blFftPctUpd()" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
               </div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">
                 Tốc độ hiệu ứng (%) <b id="blCFftSpdPct" class="text-cyan-300">--</b>
@@ -1193,7 +1201,7 @@ async function blPostForm(path, obj) {
     if (path === 'scene') return blSendFirebaseCmd({ op: 'scene', scene: obj.scene });
     if (path === 'sleeptimer') return blSendFirebaseCmd({ op: 'sleeptimer', min: Number(obj.min || 0) });
     if (path === 'screen') return blSendFirebaseCmd(Object.assign({ op: 'screen' }, blCoerceIntFields(obj, ['val'])));
-    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'fftDayBr', 'fftEveBr', 'fftNightBr', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec', 'fanCliEn', 'fanTempOnX10', 'fanCo2On', 'fanSlpEn', 'sleepMinDist', 'sleepMaxDist', 'sleepMoveMax', 'sleepMaxLampBr', 'sleepMinDur', 'sleepDayNap'])));
+    if (path === 'settings') return blSendFirebaseCmd(Object.assign({ op: 'settings' }, blCoerceIntFields(obj, ['reset', 'maxDist', 'offDelay', 'nightBr', 'fftDayBr', 'fftEveBr', 'fftNightBr', 'fftUnlockLvl', 'fftMaxMa', 'eveHour', 'eveMin', 'nigHour', 'nigMin', 'curHour', 'curMin', 'wakHour', 'wakMin', 'lcdBrAct', 'lcdBrDim', 'lcdDimSec', 'fanCliEn', 'fanTempOnX10', 'fanCo2On', 'fanSlpEn', 'sleepMinDist', 'sleepMaxDist', 'sleepMoveMax', 'sleepMaxLampBr', 'sleepMinDur', 'sleepDayNap'])));
     if (path === 'sleep/dismiss') return blSendFirebaseCmd({ op: 'sleep_dismiss' });
     if (path === 'sleep_sessions/delete') return blSendFirebaseCmd({ op: 'sleep_session_delete', startTS: String(obj.startTS || ''), endTS: String(obj.endTS || '') });
     if (path === 'slots') return blSendFirebaseCmd(Object.assign({ op: 'slots' }, blCoerceIntFields(obj, ['s0', 's1', 's2', 's3', 's4'])));
@@ -1490,11 +1498,13 @@ function blApplyStatus(d, isOnline = true) {
     if (blEl('blCLcdBrDim')) blEl('blCLcdBrDim').value = d.settings.lcdBrDim ?? 15;
     if (blEl('blCLcdDimSec')) blEl('blCLcdDimSec').value = d.settings.lcdDimSec ?? 25;
     if (blEl('blCFftEveBr')) {
-      const fe = d.settings.fftEveBr ?? 255, fn = d.settings.fftNightBr ?? 160;
+      const fe = d.settings.fftEveBr ?? 80, fn = d.settings.fftNightBr ?? 8;
+      blEl('blCFftUnlock').value = d.settings.fftUnlockLvl ?? 0;
+      blEl('blCFftMaxMa').value = d.settings.fftMaxMa ?? 1800;
+      blEl('blCFftDayBr').value = d.settings.fftDayBr ?? 80;
       blEl('blCFftEveBr').value = fe;
       blEl('blCFftNightBr').value = fn;
-      blEl('blCFftEvePct').textContent = fe == 0 ? 'Tắt' : Math.round(fe * 100 / 255) + '%';
-      blEl('blCFftNightPct').textContent = fn == 0 ? 'Tắt' : Math.round(fn * 100 / 255) + '%';
+      blFftLimitsUpd();
       blEl('blFftSchedSummary').textContent = `Khung giờ: Ngày FULL 100% (${fmtHM(d.settings.wakHour, d.settings.wakMin ?? 0)}→${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)}) | Tối ${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)}→${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)} | Đêm giữ Theme & giảm sáng (${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)}→${fmtHM(d.settings.curHour, d.settings.curMin ?? 0)})`;
     }
     if (blEl('blCFanCliEn')) {

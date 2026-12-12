@@ -37,10 +37,33 @@ async function blSaveSettings(reset) {
   }
 }
 
+function blFftPctUpd() {
+  [['blCFftDayBr', 'blCFftDayPct'], ['blCFftEveBr', 'blCFftEvePct'], ['blCFftNightBr', 'blCFftNightPct']].forEach(([i, p]) => {
+    const v = Number(blEl(i).value) || 0;
+    blEl(p).textContent = v === 0 ? 'Tắt' : Math.round(v * 100 / 255) + '% (' + v + '/255)';
+  });
+  blEl('blCFftMaText').textContent = (blEl('blCFftMaxMa').value || 0) + ' mA';
+}
+
+function blFftLimitsUpd() {
+  const l = Number(blEl('blCFftUnlock').value) || 0;
+  const hw = l ? 255 : 80, ma = l >= 2 ? 8000 : (l === 1 ? 4000 : 1800);
+  ['blCFftDayBr', 'blCFftEveBr', 'blCFftNightBr'].forEach(id => {
+    const e = blEl(id); e.max = hw; if (Number(e.value) > hw) e.value = hw;
+  });
+  const m = blEl('blCFftMaxMa'); m.max = ma; if (Number(m.value) > ma) m.value = ma;
+  blFftPctUpd();
+}
+
 async function blSaveFftSettings(reset) {
+  if (!reset && Number(blEl('blCFftUnlock').value) >= 2 &&
+      !confirm('CẢNH BÁO: trần dòng tới 8000mA có thể quá tải dây/PCB/đầu cấp nguồn. Chắc chắn mở khóa?')) return;
   const body = reset ? { reset: 2 } : {
+    fftUnlockLvl: Number(blEl('blCFftUnlock').value),
+    fftDayBr: Number(blEl('blCFftDayBr').value),
     fftEveBr: Number(blEl('blCFftEveBr').value),
-    fftNightBr: Number(blEl('blCFftNightBr').value)
+    fftNightBr: Number(blEl('blCFftNightBr').value),
+    fftMaxMa: Number(blEl('blCFftMaxMa').value)
   };
   try {
     const r = await blPostForm('settings', body);
