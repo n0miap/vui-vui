@@ -1,42 +1,49 @@
 # EE Lab Inventory & Smart Bedlight PWA (`vui vui`) — Codebase Table of Contents (`AGENTS.md`)
 
-> Read this map first to jump straight to `read_file(StartLine, EndLine)` instead of scanning the repo. Keep line ranges approximate (~±40 lines); update this file when adding/removing files, changing routes/tabs/contracts, or shifting major sections by >40 lines.
+> Consult this map first; read target blocks in 1 shot instead of tiny probes. Lines inside `AUTO-TOC` are auto-synced by `toc-guard`.
 
 ## Stack & PWA Rules
 - **Stack**: Static PWA (Vanilla JS + Tailwind CDN + Lucide + Service Worker `sw.js`) + Firebase RTDB + Cloudflare Worker proxy (`cloudflare_worker/worker.js`).
 - **PWA Cache Busting**: Any edit to JS/HTML/CSS requires bumping `CACHE_NAME` in `sw.js`, keeping `APP_SHELL` in sync, and bumping `?v=` query strings in `index.html`.
+- **Cross-Repo Contract**: `js/bedlight*.js` (`BL_ACTIONS`, `/api/*` payloads, Firebase RTDB paths under `/ee_lab_v2/bedlight`, `/logs/sleep.csv` 13-col & `/logs/sleep_sessions.csv` 10-col) must stay synced with `bedlight/include/WebDashboard.h` and `bedlight/include/FirebaseBridge.h`.
 
 ## File & Section Map
-| File | Lines | Role & Key Sections (Approximate Ranges) |
+<!-- AUTO-TOC:ORDER index.html, sw.js, manifest.json, js/app.js, js/data.js, js/auth.js, js/cloud.js, js/ai_cache.js, js/ai.js, js/knowledge_db.js, js/pinout.js, js/boxes.js, js/batch_scan.js, js/achievement74.js, js/projects.js, js/project_blueprints.js, js/projects_hub.js, js/projects_sim.js, js/projects_proteus.js, js/projects_proteus_lib.js, js/projects_proteus_sim.js, js/projects_proteus_ui.js, js/projects_proteus_docs.js, js/bedlight.js, js/bedlight_weather.js, js/bedlight_logs.js, js/bedlight_tools.js, cloudflare_worker/worker.js -->
+<!-- AUTO-TOC:DATA js/ai_cache.js, js/data.js, js/project_blueprints.js, manifest.json -->
+<!-- AUTO-TOC:DESC sw.js | CACHE_NAME, APP_SHELL, network-first fetch handler -->
+<!-- AUTO-TOC:DESC manifest.json | PWA install manifest & icons -->
+<!-- AUTO-TOC:DESC js/ai_cache.js | Client cache config stub for AI component lookup -->
+<!-- AUTO-TOC:DESC js/data.js | Default boxes/parts/categories seed data + lookupComponentKnowledge + 74xx equivalents -->
+<!-- AUTO-TOC:DESC js/project_blueprints.js | Structured theory, BOM & build checklists for sap1_8bit and analog_computer -->
+<!-- AUTO-TOC:START -->
+| File | Lines | Key Symbols & Line Ranges (Auto-Synced) |
 | :--- | :--- | :--- |
-| `index.html` | ~2279 | CSS & container queries (`L1-L135`), Auth Gate (`L138-L224`), Header & App Switcher (`L226-L373`), Inventory View (`L376-L424`), Bedlight/Projects/Proteus mount sections (`L426-L434`), Modals 1..12 (`L435-L2241`), Script includes `?v=` (`L2245-L2270`). |
-| `sw.js` | ~68 | `CACHE_NAME`, `APP_SHELL`, network-first fetch handler (`ignoreSearch: true` fallback). |
-| `manifest.json` | ~25 | PWA install manifest & icons. |
-| `js/app.js` | ~1051 | Main Inventory controller: HTML/URL sanitization (`escapeHtml`/`safeHttpUrl`), parts list render, search/filter, add/edit part modal, category/stock actions. |
-| `js/data.js` | ~1648 | Default boxes/parts/categories seed data + built-in IC/component knowledge dictionary (`lookupComponentKnowledge`, 74xx equivalents). |
-| `js/auth.js` | ~1188 | Pure-JS + WebCrypto PBKDF2-SHA256 / AES-256-CTR / HMAC-SHA256 vault crypto (`L18-L375`), account login/register/unlock, owner detection (`isOwnerAccount`). |
-| `js/cloud.js` | ~819 | Encrypted Firebase RTDB inventory vault sync (`saveData`, load/merge, conflict handling, JSON backup export/import). |
-| `js/ai_cache.js` | ~10 | Client cache config stub for AI component lookup. |
-| `js/ai.js` | ~1256 | Gemini/OpenAI component lookup, model cooldown/pacer (`L243-L322`), Firebase AI cache read/write (`L28-L240`), auto-description & pinout enrichment. |
-| `js/knowledge_db.js` | ~792 | User/system knowledge base modal: CRUD entries, category filter, quick-add part to inventory, AI fetch. |
-| `js/pinout.js` | ~894 | Auto-fill component description & pinout image lookup/scraper integration via Cloudflare Worker. |
-| `js/boxes.js` | ~805 | Storage box grid designer, cell splitting (`dividedCells`), visual box map & slot picker. |
-| `js/batch_scan.js` | ~904 | Batch enrich inventory items + 4-shop VN price comparison via Cloudflare Worker. |
-| `js/achievement74.js` | ~1258 | 74xx IC collection achievement tracker & in-stock replacement/cross-reference modal. |
-| `js/projects.js` | ~853 | Inventory-linked Projects & BOM tracker (breadboard projects list & BOM stock check). |
-| `js/project_blueprints.js` | ~1833 | Structured theory, BOM & build checklists for `sap1_8bit` and `analog_computer`. |
-| `js/projects_hub.js` | ~2245 | Projects Workspace renderer (`renderProjectsWorkspace`), BOM-to-inventory matcher (`phMatchBomToInventory`), subtab navigation (`phSelectSubTab`). |
-| `js/projects_sim.js` | ~2218 | Interactive theory diagrams & module simulators (SAP-1 W-bus/ALU/Clock, Analog op-amp patchbay/integrator). |
-| `js/projects_proteus.js` | ~1684 | Mini-Proteus Part 1–2: helpers, `PH_PROTEUS_MODELS` (24 ICs + I/O sources/probes), Single-IC Pin-Level Bench (`phRenderProteusIcBench`). |
-| `js/projects_proteus_lib.js` | ~1628 | `PH_PROTEUS_PRESETS`, sandbox state globals, draft auto-save, personal circuit library & favorites (Local + Cloud Vault), keyboard shortcuts. |
-| `js/projects_proteus_sim.js` | ~1730 | Iterative Netlist Propagation Solver (`phProteusSolveCircuit`, `phProteusWireColor`) & Proteus UI/wiring actions. |
-| `js/projects_proteus_ui.js` | ~1809 | Canvas pan/marquee/drag, wire routing, SVG scene render, Inspector & `phRenderProteusSandbox`. |
-| `js/projects_proteus_docs.js` | ~890 | IC pin descriptions, datasheet metadata & property inspector modal for Mini-Proteus. |
-| `js/bedlight.js` | ~1575 | `BL_ACTIONS`/constants (`L1-L84`), transport/API helpers (`L85-L160`), `buildBedlightUI` 7-tab shell (`L161-L832`), app switcher & gateway connect (`L833-L960`), SSE/WS realtime (`L961-L1104`), tabs/Firebase cmd/`blPostForm`/controls/sliders (`L1105-L1269`), `blApplyStatus` & `blRefreshStatus` (`L1270-L1575`). |
-| `js/bedlight_weather.js` | ~920 | Home weather, Phone GPS weather (MET Norway/Open-Meteo), Favorites CRUD & LCD view switch. |
-| `js/bedlight_logs.js` | ~1206 | `blLoadLogs`/CSV parse (`L1-L89`), thresholds/autoRange/legends/events/tooltip (`L90-L257`), `blRenderChartsOnly` 3 synchronized canvases (`L258-L605`), span filter/KPI cards/live refresh/`blDrawLogs` (`L606-L810`), 14-day trend & 24h profile charts (`L811-L981`), `blRenderSleepAndUsageAnalysis` & CSV download/clear (`L982-L1206`). |
-| `js/bedlight_tools.js` | ~873 | Settings/FFT/Climate/SCD40 (cal/reinit/selfTest)/Sleep/Slots/Loc (`L1-L240`), IR remote (`L241-L314`), GIF SD (`L315-L397`), Health Monitor (`L398-L520`), Tunnel/Host/OTA upload (`L521-L830`), startup & `DOMContentLoaded` (`L831-L873`). |
-| `cloudflare_worker/worker.js` | ~1892 | Cloudflare Worker backend: pinout scraper/EasyEDA SVG renderer (`L175-L556`), datasheet PDF search (`L563-L936`), VN shop price scraper (`L937-L1257`), Gemini/OpenAI + Firebase AI cache (`L1297-L1578`), HTTP router (`L1579-L1892`). |
-
-## Cross-Repo Contracts
-- **Bedlight <-> Firmware**: `js/bedlight*.js` (`BL_ACTIONS`, `/api/*` payloads, Firebase RTDB paths under `/ee_lab_v2/bedlight`, `/logs/sleep.csv` backward-compatible 13-col format & `/logs/sleep_sessions.csv` 10-col format) must stay synced with `bedlight/include/WebDashboard.h` and `bedlight/include/FirebaseBridge.h`.
+| `index.html` | ~2279 | `AUTH GATE: ĐĂNG NHẬP / KHO RIÊNG TƯ…` (`L138-L375`), `VIEW SMART BEDLIGHT & FFT PRO (TÍCH…`/`VIEW DỰ ÁN LAB (SAP-1 8-BIT & ANALO…`..`MODAL 2: THÊM / SỬA LINH KIỆN` (`L376-L775`), `MODAL 3: XEM PINOUT & DATASHEET`..`MODAL 4: CÀI ĐẶT CLOUD & SERVER` (`L776-L1151`), `MODAL 5: QUẢN LÝ DANH MỤC PHÂN LOẠI`..`MODAL 7: AUTO QUÉT MÔ TẢ & PINOUT T…` (`L1152-L1405`), `MODAL 8: SO SÁNH GIÁ & ĐẶT MUA 4 SH…`/`MODAL 9: BẢNG BOM & GOM ĐỒ DỰ ÁN`..`MODAL 10: TRA CỨU IC THAY THẾ TƯƠNG…` (`L1406-L1679`), `MODAL 11: BẢNG THÀNH TÍCH SƯU TẦM I…`..`MODAL 12: TỪ ĐIỂN & DATABASE MÔ TẢ …` (`L1680-L2170`), `MODAL 12: QUẢN LÝ TÀI KHOẢN & BẢO M…`..`Script includes ?v=` (`L2171-L2279`) |
+| `sw.js` | ~68 | CACHE_NAME, APP_SHELL, network-first fetch handler |
+| `manifest.json` | ~25 | PWA install manifest & icons |
+| `js/app.js` | ~1051 | Module (1051 lines) |
+| `js/data.js` | ~1648 | Default boxes/parts/categories seed data + lookupComponentKnowledge + 74xx equivalents |
+| `js/auth.js` | ~1188 | `_hasSubtleCrypto`/`_randomBytes`..`_hmacWithPads` (`L18-L195`), `_pbkdf2Sha256Js`/`_xtime`..`computeUserId` (`L196-L371`), `computeAuthVerifier`/`encryptVaultJson`..`applyAuthRoleUI` (`L372-L574`), `escapeAttr`/`switchAuthTab`..`_handleAuthLogin` (`L575-L814`), `_handleAuthRegister`..`handleAuthLogout` (`L815-L1030`), `openAccountModal`/`closeAccountModal`..`purgeLegacyPlaintextCloud` (`L1031-L1188`) |
+| `js/cloud.js` | ~819 | Module (819 lines) |
+| `js/ai_cache.js` | ~10 | Client cache config stub for AI component lookup |
+| `js/ai.js` | ~1256 | `initAiCache`/`fetchCacheFromServer`..`deleteFromAiCache` (`L28-L206`), `clearAiCache`/`exportAiCacheToFile`..`parseAiJsonResponse` (`L207-L397`), `fetchGeminiOverview`..`fetchOpenAiOverview` (`L398-L690`), `fetchAiComponentOverview`/`updateAiSettingsUI`..`clearGeminiConfig` (`L691-L877`), `setQuickGeminiModel`/`toggleGeminiKeyVisibility`..`clearOpenAiConfig` (`L878-L1063`), `setQuickOpenAiModel`/`toggleOpenAiKeyVisibility`..`askAiForDesc` (`L1064-L1256`) |
+| `js/knowledge_db.js` | ~792 | `removeKdbAccents`..`openKnowledgeModal` (`L14-L163`), `closeKnowledgeModal`/`populateKdbCategorySelect`..`renderKnowledgeList` (`L164-L418`), `saveKnowledgeForm`..`cancelEditKnowledgeItem` (`L419-L562`), `deleteKnowledgeItem`/`quickAddPartFromKnowledge`..`showKdbToast` (`L563-L708`), `importKnowledgeCache`/`escapeHtmlKdb`..`updateKnowledgeDbUI` (`L709-L792`) |
+| `js/pinout.js` | ~894 | Module (894 lines) |
+| `js/boxes.js` | ~805 | Module (805 lines) |
+| `js/batch_scan.js` | ~904 | Module (904 lines) |
+| `js/achievement74.js` | ~1258 | Module (1258 lines) |
+| `js/projects.js` | ~853 | Module (853 lines) |
+| `js/project_blueprints.js` | ~1833 | Structured theory, BOM & build checklists for sap1_8bit and analog_computer |
+| `js/projects_hub.js` | ~2245 | `phGetBlueprints`/`phGetBlueprint`..`phMatchCodesToWarehouse` (`L25-L245`), `phMatchBomToInventory`/`phMatchIcToInventory`..`renderProjectsWorkspace` (`L246-L546`), `phSelectProject`/`phSelectSubTab`..`phCopyProgressReport` (`L547-L766`), `phRenderTheoryListInner`/`phRefreshTheoryListOnly`..`phRenderBomTableInner` (`L767-L1078`), `phRefreshBomTableOnly`/`phRenderBomTab`..`phResetSafetyChecklist` (`L1079-L1530`), `phToggleAcceptanceItem`/`phSetTaskStatus`..`phJumpToIc` (`L1531-L2005`), `phOpenIcPinoutPreview`/`phQuickAddIcToWarehouse`..`refreshProjectsHubIfOpen` (`L2006-L2245`) |
+| `js/projects_sim.js` | ~2218 | `phSimEsc`/`phHex2`..`phDiagSap1WBus` (`L9-L279`), `phDiagSap1ModulesTab`/`phDiagSap1ModulesAction`..`phDiagAnalogModAction` (`L280-L774`), `phDiagAnalogModules`/`phSap1CreateState`..`phSap1StepTState` (`L775-L1095`), `phSap1AssembleBatch`/`phSap1StepInstruction`..`phRenderSap1LiveWBusSvg` (`L1096-L1330`), `phRenderSap1LiveBodyHtml`..`phRenderSap1SimInner` (`L1331-L1641`), `phAnalogChannelNames`/`phAnalogChannelValue`..`phAnalogDrawCanvas` (`L1642-L1863`), `phAnalogUpdateTelemetryDom`/`phStartAnalogLoop`..`phMountActiveSimulator` (`L1864-L2218`) |
+| `js/projects_proteus.js` | ~1684 | `phPrEsc`/`phPrBit`..`PH_PROTEUS_MODELS` (`L7-L1435`), `phProteusSelectSingleIc`/`phPrSinglePinMeta`..`phRenderProteusIcBench` (`L1436-L1683`), `phProteusMountIcBench` (`L1684-L1684`) |
+| `js/projects_proteus_lib.js` | ~1628 | `PH_PROTEUS_PRESETS` (`L8-L469`), `phProteusSnapNodePos`/`phProteusIsFreeMode`..`phProteusLoadDraft` (`L470-L715`), `phProteusNextId`/`phProteusBlurActiveInput`..`phProteusSaveToLibrary` (`L716-L990`), `phProteusSubmitSaveForm`/`phProteusLoadFromLibrary`..`phProteusRenderUserLibraryCardsHtml` (`L991-L1250`), `phProteusRenderUserLibraryHtml`/`phProteusActiveId`..`phProteusBindKeyboardOnce` (`L1251-L1628`) |
+| `js/projects_proteus_sim.js` | ~1730 | `phProteusSolveCircuit` (`L6-L263`), `phProteusPinCoords`/`phProteusWireColor`..`phProteusCloneGroupData` (`L264-L485`), `phProteusInsertBlock`/`phProteusCopySelected`..`phProteusAddBendPoint` (`L486-L715`), `phProteusProjectPointOnWire`/`phProteusTapWireAtEvent`..`phProteusBypassJunction` (`L716-L939`), `phProteusMergeCollinearJunctions`/`phProteusFindNearestPin`..`phProteusWireClick` (`L940-L1196`), `phProteusDeleteWire`/`phProteusDeleteNetWires`..`phProteusInspectorAction` (`L1197-L1438`), `phProteusFilterLib`/`phProteusSetPresetCat`..`phProteusToolbarAction` (`L1439-L1730`) |
+| `js/projects_proteus_ui.js` | ~1809 | `phProteusCanvasPointerMove`/`phProteusStartPan`..`phProteusWirePointerDown` (`L6-L486`), `phProteusStartDrag`..`phProteusAttachSvgEvents` (`L487-L747`), `phProteusRoundedOrthoPath`/`phProteusWirePoints`..`phProteusRenderSceneInnerHtml` (`L748-L1219`), `phProteusRenderSvgHtml`/`phProteusLibSortRank`..`phProteusRenderInspectorHtml` (`L1220-L1504`), `phProteusRenderUndoRedoHtml`/`phProteusRenderActionBarHtml`..`phRenderProteusSandbox` (`L1505-L1805`), `phProteusMountSandbox` (`L1806-L1809`) |
+| `js/projects_proteus_docs.js` | ~890 | `phProteusInferPinDesc`/`phProteusGetDocForType`..`phProteusRefreshOpenPropModal` (`L584-L767`), `phProteusOpenPropModal` (`L768-L890`) |
+| `js/bedlight.js` | ~1600 | `BL_ACTIONS`/`blIsHostedRemote`..`Sub-Tab 0: ĐIỀU KHIỂN` (`L5-L362`), `Sub-Tab 1: CÀI ĐẶT`/`Sub-Tab 2: REMOTE IR`..`Sub-Tab 4: NHẬT KÝ & BIỂU ĐỒ` (`L363-L649`), `Sub-Tab 5: CÀI ĐẶT FFT`/`Sub-Tab 6: THỜI TIẾT (2 NHÁNH: Ở NH…`..`switchWorkspaceApp` (`L650-L934`), `ensureBedlightGatewayAndConnect`/`blSetConnBadge`..`blSendFirebaseCmd` (`L935-L1164`), `blFetch`/`blCoerceIntFields`..`blApplyStatus` (`L1165-L1563`), `blRefreshStatus` (`L1564-L1600`) |
+| `js/bedlight_weather.js` | ~920 | `blWeatherCodeText`/`blCalcRainAlertPct`..`blFetchOpenMeteoWeather` (`L5-L223`), `blReverseGeocode`/`blGetPhonePosition`..`blLoadHomeWeather` (`L224-L410`), `blRestoreCachedPhoneWeather`/`blLoadPhoneWeather`..`blSetFavFormMsg` (`L411-L585`), `blToggleAddFavPanel`/`blShowLocationOnLcd`..`blAddFavoriteLocation` (`L586-L765`), `blRenameFavorite`/`blDeleteFavorite`..`blRenderFavGrid` (`L766-L920`) |
+| `js/bedlight_logs.js` | ~1206 | `blLoadLogs`/`blGetLogThresholds`..`blRowStepMin` (`L7-L182`), `blBindLogChartEvents`..`blRenderChartsOnly` (`L183-L605`), `blFilterRowsBySpan`/`blRenderLogKpiCards`..`blDrawLogs` (`L606-L810`), `blSetSleepFilter`/`blSetHourlyMetric`..`blRenderSleepAndUsageAnalysis` (`L811-L1153`), `blDownloadCsv`/`blDownloadSessionsCsv`..`blClearSleepSessions` (`L1154-L1206`) |
+| `js/bedlight_tools.js` | ~896 | `blSaveSettings`/`blFftPctUpd`..`blCalibrateBedZone` (`L5-L188`), `blDismissSleep`/`blDeleteSleepSession`..`blLoadGifs` (`L189-L373`), `blUploadGifs`/`blDelGif`..`loadBedlightHostSetting` (`L374-L563`), `loadTunnelConfigSetting`/`saveTunnelConfigSetting`..`blStartOtaUpload` (`L564-L792`), `saveBedlightHostSetting`/`testBedlightGatewayConnection`..`startOwnerBedlightOnUnlock` (`L793-L896`) |
+| `cloudflare_worker/worker.js` | ~1892 | `jsonRes`/`decodeHtml`..`fetchBingPinouts` (`L16-L243`), `fetchWikimediaPinouts`/`findBestJlcpcbComponents`..`renderIcPinoutSvg` (`L244-L484`), `fetchEasyEdaPinoutItem`/`searchPinoutImages`..`searchDatasheetPdfs` (`L485-L722`), `isPrivateOrLocalHostname`/`fetchPublicNoPrivateRedirect`..`extractFromProductJson` (`L723-L955`), `verifyShopProductJson`/`scrapeStructuredShop`..`extractPriceFromHtmlPage` (`L956-L1198`), `scrapeProductUrlPrice`/`fetchDescription`..`callGeminiInteractions` (`L1199-L1481`), `callOpenAiOverview`/`getFirebaseAiCacheBase`..`patchFirebaseAiCache` (`L1482-L1892`) |
+<!-- AUTO-TOC:END -->
