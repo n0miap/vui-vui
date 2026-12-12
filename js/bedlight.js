@@ -698,6 +698,8 @@ function buildBedlightUI() {
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Chế độ: <b id="blFftCfgMode" class="text-white">--</b></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Chủ đề: <b id="blFftCfgTheme" class="text-white">--</b></div>
               <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Độ sáng Slider: <b id="blFftCfgManBr" class="text-white">--</b></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Độ sáng LED thực: <b id="blFftCfgHwBr" class="text-cyan-300">--</b></div>
+              <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-2">Dòng LED thực / Trần: <b id="blFftCfgMaLive" class="text-cyan-300">--</b></div>
             </div>
             <div class="flex flex-wrap gap-2 text-xs">
               <button id="blFftCfgAutoBtn" onclick="blCtrl({action:11})" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white font-semibold transition">Tự động FFT: --</button>
@@ -1415,6 +1417,13 @@ function blApplyStatus(d, isOnline = true) {
     blEl('blFftCfgMode').textContent = fftModeTxt;
     blEl('blFftCfgTheme').textContent = blThemeLabels[d.fftTheme] || `Chủ đề ${d.fftTheme}`;
     blEl('blFftCfgManBr').textContent = `${d.fftBr} (${Math.round(d.fftBr * 100 / 255)}%)`;
+    if (blEl('blFftCfgHwBr')) {
+      const hOn = !!d.fftHealthOk;
+      const hw = Number(d.fftHwBr || 0), est = Number(d.fftEstMa || 0), sc = Number(d.fftScalePct || 100);
+      const cap = Number((d.settings && d.settings.fftMaxMa) || 1800);
+      blEl('blFftCfgHwBr').textContent = hOn ? `${hw}/255 (${Math.round(hw * 100 / 255)}%)` : '--';
+      blEl('blFftCfgMaLive').textContent = hOn ? `${est} / ${cap} mA (${sc}%)` : '--';
+    }
     blEl('blCFftSpdPct').textContent = d.fftSpd + '%';
     if (document.activeElement !== blEl('blCFftSpdIn')) blEl('blCFftSpdIn').value = d.fftSpd;
     const fcab = blEl('blFftCfgAutoBtn');
@@ -1505,7 +1514,13 @@ function blApplyStatus(d, isOnline = true) {
       blEl('blCFftEveBr').value = fe;
       blEl('blCFftNightBr').value = fn;
       blFftLimitsUpd();
-      blEl('blFftSchedSummary').textContent = `Khung giờ: Ngày FULL 100% (${fmtHM(d.settings.wakHour, d.settings.wakMin ?? 0)}→${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)}) | Tối ${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)}→${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)} | Đêm giữ Theme & giảm sáng (${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)}→${fmtHM(d.settings.curHour, d.settings.curMin ?? 0)})`;
+      const pctTxt = (v) => Number(v) === 0 ? 'Tắt' : Math.round(Number(v) * 100 / 255) + '%';
+      blEl('blFftSchedSummary').textContent = `Khung giờ: Ngày ${pctTxt(blEl('blCFftDayBr').value)} (${fmtHM(d.settings.wakHour, d.settings.wakMin ?? 0)}→${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)}) | Tối ${pctTxt(blEl('blCFftEveBr').value)} (${fmtHM(d.settings.eveHour, d.settings.eveMin ?? 0)}→${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)}) | Đêm ${pctTxt(blEl('blCFftNightBr').value)} (${fmtHM(d.settings.nigHour, d.settings.nigMin ?? 0)}→${fmtHM(d.settings.curHour, d.settings.curMin ?? 0)})`;
+      if (d.settings.fftUnlockLvl === undefined || d.settings.fftMaxMa === undefined) {
+        blEl('blFftCfgSaveMsg').textContent = '⚠ Bedlight đang chạy firmware cũ (chưa hỗ trợ Mở khóa / mA / Độ sáng ngày thực) — hãy nạp OTA 2 mạch khi ở nhà.';
+      } else if (blEl('blFftCfgSaveMsg').textContent.indexOf('đang đồng bộ') >= 0) {
+        blEl('blFftCfgSaveMsg').textContent = 'Đã lưu & đồng bộ cài đặt FFT!';
+      }
     }
     if (blEl('blCFanCliEn')) {
       blEl('blCFanCliEn').checked = d.settings.fanCliEn !== false;

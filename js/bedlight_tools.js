@@ -69,10 +69,10 @@ async function blSaveFftSettings(reset) {
     const r = await blPostForm('settings', body);
     const ok = !r || r.ok !== false;
     if (ok) {
-      blCfgHoldUntilMs = Date.now() + 3000;
+      blCfgHoldUntilMs = Date.now() + (getBedlightTransportMode() === 'firebase' ? 7500 : 3000);
       blCfgInit = false;
     }
-    blEl('blFftCfgSaveMsg').textContent = ok ? 'Đã lưu cài đặt FFT vào Flash NVS!' : 'Lỗi lưu cài đặt FFT!';
+    blEl('blFftCfgSaveMsg').textContent = ok ? 'Đã gửi cài đặt FFT (đang đồng bộ)...' : 'Lỗi lưu cài đặt FFT!';
   } catch (e) {
     blEl('blFftCfgSaveMsg').textContent = 'Lỗi lưu cài đặt FFT: ' + (e.message || e);
   }
